@@ -52,6 +52,8 @@ PFFS のディレクトリエントリは 96 個しかありません。特に 2
 cargo build --release
 pfiedit -i piece.pfi ls                 # PFI の中身を一覧（.pex はタイトルも表示）
 pfiedit -i piece.pfi put game.pex       # 書き込み（同名のファイルは置き換え）
+pfiedit -i piece.pfi put game.pfs       # ファイルセットに挙がったファイルを書き込み
+pfiedit -i piece.pfi put @files.txt     # 任意の名前のリストファイルでも同じ
 pfiedit -i piece.pfi get game.sav -o .  # PC へ取り出し
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # 整合性の検査
@@ -63,6 +65,12 @@ pfiedit capture screen.pgm              # 画面キャプチャ
 pfiedit devices                         # 接続中の P/ECE を番号と USB の位置つきで一覧
 pfiedit -d 3-1.4 ls                     # 複数台つないでいるときに 1 台を選ぶ（-d 1 でも可）
 ```
+
+ファイルセット（`.pfs`。WinISD と同じもの）は、アプリケーションを構成するファイルを 1 行に 1 つずつ、
+`.pfs` のあるフォルダからの相対パスで挙げたテキストファイルです。`put` と GUI は `.pfs` そのものではなく、
+挙がっているファイルを書き込みます（`.pfs` をそのまま置くには `put --as NAME.pfs FILE`）。
+`@LIST` を使うと、どんな名前のテキストファイルも同じように読みます。
+書き込む前に、挙がったファイルをすべて読み、空き容量が足りるかを確かめます。
 
 P/ECE を複数台つないでいるときは、実機を使うコマンドに `-d` が必要です。カーネルは USB のシリアル番号を
 返さないので、どの P/ECE かは差し込んだ USB ポートでしか区別できません（`3-1.4` はバス 3 のポート 1、

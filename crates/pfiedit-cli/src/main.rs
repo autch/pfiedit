@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use piece_core::fileset;
 use piece_core::pex::PexInfo;
 use piece_core::program::Program;
 use piece_core::{
@@ -44,10 +45,14 @@ enum Command {
     /// List files
     Ls,
     /// Write files from the PC (existing files with the same name are replaced)
+    ///
+    /// A file set (`.pfs`, a text file listing one file per line, as used by WinISD) writes the files it
+    /// lists. `@LIST` does the same for a list file with any extension. Entries are relative to the
+    /// directory of the list.
     Put {
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "FILE|SET.pfs|@LIST")]
         files: Vec<PathBuf>,
-        /// Name on the PFFS (only when a single file is given)
+        /// Name on the PFFS (only when a single file is given; the file is written as it is, even a .pfs)
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
         /// Fix names not allowed on the PFFS (lowercase them, replace invalid characters with '_')
@@ -334,6 +339,13 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
     if name.is_some() && files.len() != 1 {
         bail!("--as can only be used with a single file");
     }
+    let expanded;
+    let files = if name.is_some() {
+        files
+    } else {
+        expanded = expand_file_lists(files)?;
+        expanded.as_slice()
+    };
     // Validate names and read every file first, so that we fail before touching the flash.
     let mut jobs = Vec::new();
     for path in files {
@@ -370,6 +382,28 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
     })?;
     print_wear(&pffs);
     Ok(())
+}
+
+/// Replace `@LIST` arguments and `.pfs` file sets with the files they list.
+fn expand_file_lists(args: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for arg in args {
+        let list = match arg.to_str().and_then(|s| s.strip_prefix('@')) {
+            Some(list) => PathBuf::from(list),
+            None if fileset::is_file_set(arg) => arg.clone(),
+            None => {
+                out.push(arg.clone());
+                continue;
+            }
+        };
+        let entries = fileset::read_file_set(&list)?;
+        if entries.is_empty() {
+            bail!("{}: the list is empty", list.display());
+        }
+        println!("{}: {} file(s)", list.display(), entries.len());
+        out.extend(entries);
+    }
+    Ok(out)
 }
 
 /// Show how many sectors were actually rewritten (a measure of flash wear on a real device).

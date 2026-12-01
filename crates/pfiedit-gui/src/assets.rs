@@ -7,7 +7,9 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(
     ExtraIcons,
-    [Usb, Gamepad2, Archive, AudioLines, Music, Image, Trash]
+    [
+        Usb, Gamepad2, Archive, AudioLines, Music, Image, Trash, ListChecks
+    ]
 );
 
 pub struct AppAssets;

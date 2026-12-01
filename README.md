@@ -56,6 +56,8 @@ and `ls` and the GUI show how many sectors each file takes.
 cargo build --release
 pfiedit -i piece.pfi ls                 # list a PFI image (with .pex titles)
 pfiedit -i piece.pfi put game.pex       # write (replaces a file with the same name)
+pfiedit -i piece.pfi put game.pfs       # write the files listed in a file set
+pfiedit -i piece.pfi put @files.txt     # the same with a list file of any name
 pfiedit -i piece.pfi get game.sav -o .  # copy to the PC
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # consistency check
@@ -67,6 +69,11 @@ pfiedit capture screen.pgm              # screen capture
 pfiedit devices                         # list connected P/ECEs with their number and USB location
 pfiedit -d 3-1.4 ls                     # choose one when several are connected (or -d 1)
 ```
+
+A file set (`.pfs`, as used by WinISD) is a text file that lists the files of an application, one per line,
+relative to the directory of the `.pfs`. `put` and the GUI write the listed files instead of the `.pfs`
+itself (use `put --as NAME.pfs FILE` to store a `.pfs` as it is). `@LIST` reads any text file the same way.
+Every listed file is read and the free space is checked before anything is written.
 
 With several P/ECEs connected, commands for a device need `-d`: the kernel reports no USB serial number,
 so units are told apart only by the USB port they are plugged into (`3-1.4` is bus 3, port 1, then port 4 of

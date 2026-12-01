@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
+use piece_core::fileset;
 use piece_core::pex::{ICON_SIZE, PexInfo};
 use piece_core::{Flash, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, suggest_name, validate_name};
 use piece_usb::{DeviceEntry, Piece};
@@ -216,11 +217,18 @@ impl Report {
     }
 }
 
-/// Write PC files into the PFFS in one batch. Directories are skipped and names are fixed when needed.
+/// Write PC files into the PFFS in one batch. File sets (`.pfs`) are replaced with the files they list,
+/// directories are skipped and names are fixed when needed.
 pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
+    let sets: Vec<String> = paths
+        .iter()
+        .filter(|p| fileset::is_file_set(p))
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let paths = fileset::expand_file_sets(paths)?;
     let mut jobs = Vec::new();
     let mut renamed = Vec::new();
-    for path in paths {
+    for path in &paths {
         if path.is_dir() {
             continue;
         }
@@ -256,6 +264,9 @@ pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
     };
     src.save()?;
     let mut message = format!("Wrote {} file(s)", jobs.len());
+    if !sets.is_empty() {
+        message.push_str(&format!(" from {}", sets.join(", ")));
+    }
     if !renamed.is_empty() {
         message.push_str(&format!(" (renamed: {})", renamed.join(", ")));
     }

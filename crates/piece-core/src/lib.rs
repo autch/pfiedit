@@ -5,6 +5,7 @@
 //! implement [`Flash`], so the same [`Pffs`] code works with either.
 
 mod error;
+pub mod fileset;
 mod flash;
 pub mod pex;
 mod pffs;

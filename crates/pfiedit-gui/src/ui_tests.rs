@@ -130,3 +130,24 @@ async fn files_that_fit_by_bytes_but_not_by_sectors_are_refused(cx: &mut TestApp
     assert!(status.contains("2 sectors needed, 1 free"), "{status}");
     assert_eq!(std::fs::read(&image).unwrap(), before, "nothing may be written");
 }
+
+#[gpui_kit::test]
+async fn dragging_a_file_set_writes_the_files_it_lists(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("pfs");
+    std::fs::write(pc.join("extra.dat"), b"extra").unwrap();
+    std::fs::write(pc.join("set.pfs"), b"hello.txt\r\nextra.dat\r\n").unwrap();
+    let (handle, view) = open(cx, &image, &pc);
+    // The PC pane lists extra.dat, hello.txt, set.pfs.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(("pc-row", 2usize), "pffs-drop", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.try_find(("pffs-row", 2usize)).is_some()
+    })
+    .await;
+    assert_eq!(files_in(&image), vec!["on_pece.dat", "hello.txt", "extra.dat"]);
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.contains("from set.pfs"), "{status}");
+}

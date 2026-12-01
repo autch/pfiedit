@@ -566,7 +566,14 @@ impl PfiEditor {
             .text_sm()
             .when(selected, |d| d.bg(theme.list_active))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
-            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).small())
+            .child(
+                Icon::new(if is_dir {
+                    IconName::Folder
+                } else {
+                    file_icon(&entry.name.to_lowercase())
+                })
+                .small(),
+            )
             .child(div().flex_1().truncate().child(entry.name.clone()))
             .child(div().text_color(theme.muted_foreground).child(if is_dir {
                 String::new()
@@ -883,6 +890,7 @@ fn file_icon(name: &str) -> IconName {
         "ppd" | "ppg" | "ppx" | "gsm" => IconName::AudioLines,
         "pmd" | "mod" | "xm" | "s3m" => IconName::Music,
         "pid" | "pgd" | "psp" => IconName::Image,
+        "pfs" => IconName::ListChecks,
         _ => IconName::File,
     }
 }

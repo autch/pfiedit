@@ -39,6 +39,13 @@ pub enum Error {
     #[error("not enough free space ({needed} sectors needed, {free} free)")]
     NoSpace { needed: usize, free: usize },
 
+    #[error("cannot read the file set {}", path.display())]
+    FileSet {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("the files do not fit ({0})")]
     WontFit(crate::pffs::Space),
 
