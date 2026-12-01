@@ -6,7 +6,7 @@ pfiedit は、Aquaplus の携帯機 P/ECE のフラッシュファイルシス�
 エミュレータ用の PFI フラッシュイメージの両方で、同じ操作で扱うためのツールです。
 P/ECE SDK 付属の WinISD のオープンソースな代替を目指しています。
 
-現在はライブラリとコマンドライン版のみで、GUI はこれからです。
+ライブラリ、コマンドライン版、GUI の試作版があります。
 
 ## 構成
 
@@ -15,6 +15,7 @@ P/ECE SDK 付属の WinISD のオープンソースな代替を目指してい�
 | `crates/piece-core` | PFI イメージ、PFFS、SYSTEMINFO、`.pex` のタイトルとアイコン、`.srf` と ELF の読み込み。OS や USB に依存しない |
 | `crates/piece-usb` | 実機との USB 通信（`pieceif.dll` と同じプロトコル）。[nusb](https://docs.rs/nusb) を使うので C ライブラリ不要 |
 | `crates/pfiedit-cli` | コマンドライン版 `pfiedit` |
+| `crates/pfiedit-gui` | GUI の試作版 `pfiedit-gui`。[gpui](https://gpui.rs) と [GPUI Kit](https://gpui-kit.com) を使用 |
 
 PFFS は `Flash` トレイト（読み出し、4 KiB セクタの消去、書き込み）の上に実装してあり、
 PFI イメージ (`PfiImage`) と実機 (`Piece`) のどちらでも同じコードで動きます。
@@ -54,6 +55,29 @@ pfiedit capture screen.pgm              # 画面キャプチャ
 
 エミュレータ（`piece-emu-system`）は実行中にフラッシュへの変更を PFI ファイルへ書き戻すので、
 エミュレータで開いている PFI イメージは編集しないでください。
+
+## GUI（試作版）
+
+```sh
+cargo run --release -p pfiedit-gui -- [piece.pfi] [--dir DIR]
+```
+
+ウィンドウの左に PC のフォルダ、右に PFI イメージまたは接続した P/ECE の PFFS を表示します（`.pex` はタイトルとアイコン付き）。
+ファイルは、左右のペインの間のドラッグ＆ドロップ、OS のファイルマネージャから PFFS ペインへのドロップ、
+PFFS ペインから OS のファイルマネージャへのドラッグ（Wayland と macOS）、またはツールバーのボタンでやり取りします。
+実機への変更がすぐに反映されるのと同じく、PFI イメージへの変更もすぐに保存されます。
+
+GUI のビルドには Rust 1.100 以降が必要です。Linux では X11 と Wayland の開発用パッケージも必要です
+（Debian/Ubuntu では `libxkbcommon-x11-dev`、`libwayland-dev`、`libvulkan-dev` など）。
+
+画面のない環境で開発するために、`screenshot` 機能でウィンドウをオフスクリーン描画できます
+（Linux は WGPU。Mesa の lavapipe などで動きます。macOS は Metal）。疑似的なポインタ操作でウィンドウを動かす UI テストも
+この機能で有効になります。
+
+```sh
+cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
+cargo test -p pfiedit-gui --features screenshot
+```
 
 ## USB の準備
 

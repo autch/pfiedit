@@ -1,0 +1,742 @@
+//! The main window: a PC folder on the left, the PFFS of a PFI image or a device on the right.
+//!
+//! Files are moved between the panes by drag and drop (also from the OS file manager into the PFFS pane),
+//! or with the toolbar buttons.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
+
+/// PFFS files being dragged (by name).
+#[derive(Clone)]
+pub struct DraggedPffsFiles(pub Vec<String>);
+
+/// PC files being dragged from the PC pane.
+#[derive(Clone)]
+pub struct DraggedPcFiles(pub Vec<PathBuf>);
+
+/// What is shown under the pointer while dragging.
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().accent)
+            .text_color(cx.theme().accent_foreground)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
+/// Initial state, e.g. from the command line.
+#[derive(Default, Clone)]
+pub struct StartOptions {
+    pub image: Option<PathBuf>,
+    pub dir: Option<PathBuf>,
+}
+
+pub struct PfiEditor {
+    shared: Shared,
+    snapshot: Option<Snapshot>,
+    selected: BTreeSet<usize>,
+    pc_dir: PathBuf,
+    pc_entries: Vec<PcEntry>,
+    pc_selected: BTreeSet<usize>,
+    status: SharedString,
+    busy: bool,
+}
+
+const ROW_HEIGHT: f32 = 48.;
+const PC_ROW_HEIGHT: f32 = 26.;
+
+impl PfiEditor {
+    pub fn new(opts: StartOptions, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        let pc_dir = opts
+            .dir
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut this = PfiEditor {
+            shared: Arc::new(Mutex::new(None)),
+            snapshot: None,
+            selected: BTreeSet::new(),
+            pc_dir: PathBuf::new(),
+            pc_entries: Vec::new(),
+            pc_selected: BTreeSet::new(),
+            status: "Open a PFI image or connect a P/ECE.".into(),
+            busy: false,
+        };
+        this.set_pc_dir(pc_dir);
+        if let Some(path) = opts.image {
+            // Opening an image is fast, so it is done synchronously at startup.
+            match Source::open_image(&path) {
+                Ok(mut src) => {
+                    this.snapshot = Some(backend::snapshot(&mut src));
+                    *this.shared.lock().unwrap() = Some(src);
+                    this.status = format!("Opened {}", path.display()).into();
+                }
+                Err(e) => this.status = format!("{e:#}").into(),
+            }
+        }
+        this
+    }
+
+    fn set_pc_dir(&mut self, dir: PathBuf) {
+        match backend::list_dir(&dir) {
+            Ok(entries) => {
+                self.pc_entries = entries;
+                self.pc_dir = dir;
+                self.pc_selected.clear();
+            }
+            Err(e) => self.status = format!("{e:#}").into(),
+        }
+    }
+
+    fn refresh_pc(&mut self) {
+        let dir = self.pc_dir.clone();
+        self.set_pc_dir(dir);
+    }
+
+    /// Run a blocking operation on the open source in the background, then refresh the listing.
+    fn run<F>(&mut self, label: &str, cx: &mut Context<Self>, op: F)
+    where
+        F: FnOnce(&mut Option<Source>) -> anyhow::Result<Option<Report>> + Send + 'static,
+    {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status = format!("{label}…").into();
+        cx.notify();
+        let shared = self.shared.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut guard = shared.lock().unwrap();
+            let result = op(&mut guard);
+            let snap = guard.as_mut().map(backend::snapshot);
+            (result, snap)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, snap) = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                let is_device = snap.as_ref().is_some_and(|s| s.is_device);
+                this.status = match result {
+                    Ok(Some(report)) => report.status_line(is_device).into(),
+                    Ok(None) => "Ready".into(),
+                    Err(e) => format!("Error: {e:#}").into(),
+                };
+                this.snapshot = snap;
+                this.selected.clear();
+                this.refresh_pc();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_image(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open PFI image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.run("Opening", cx, move |slot| {
+                    *slot = Some(Source::open_image(&path)?);
+                    Ok(None)
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        self.run("Connecting to the P/ECE", cx, |slot| {
+            *slot = None; // release a previous connection first
+            *slot = Some(Source::connect()?);
+            Ok(None)
+        });
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.run("Closing", cx, |slot| {
+            *slot = None;
+            Ok(None)
+        });
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.run("Reading", cx, |_| Ok(None));
+    }
+
+    fn write_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.snapshot.is_none() {
+            self.status = "Open a PFI image or connect a P/ECE first.".into();
+            cx.notify();
+            return;
+        }
+        self.run("Writing", cx, move |slot| {
+            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+            backend::write_files(src, &paths).map(Some)
+        });
+    }
+
+    fn write_dialog(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Write to P/ECE".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            this.update(cx, |this, cx| this.write_paths(paths, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn extract_names(&mut self, names: Vec<String>, dir: PathBuf, cx: &mut Context<Self>) {
+        if names.is_empty() {
+            return;
+        }
+        self.run("Copying to the PC", cx, move |slot| {
+            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+            backend::extract(src, &names, &dir).map(Some)
+        });
+    }
+
+    fn selected_names(&self) -> Vec<String> {
+        let Some(snap) = &self.snapshot else {
+            return Vec::new();
+        };
+        self.selected
+            .iter()
+            .filter_map(|&i| snap.files.get(i).map(|f| f.name.clone()))
+            .collect()
+    }
+
+    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = self.selected_names();
+        if names.is_empty() {
+            return;
+        }
+        let detail = names.join(", ");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Delete {} file(s) from the PFFS?", names.len()),
+            Some(&detail),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.run("Deleting", cx, move |slot| {
+                    let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+                    backend::delete(src, &names).map(Some)
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Update a selection set for a click on row `ix`.
+    fn click_select(set: &mut BTreeSet<usize>, ix: usize, modifiers: Modifiers, cx: &App) {
+        if modifiers.secondary(cx) {
+            if !set.remove(&ix) {
+                set.insert(ix);
+            }
+        } else if modifiers.shift
+            && let Some(&anchor) = set.iter().next()
+        {
+            let (a, b) = if anchor <= ix { (anchor, ix) } else { (ix, anchor) };
+            set.clear();
+            set.extend(a..=b);
+        } else {
+            set.clear();
+            set.insert(ix);
+        }
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.snapshot.is_some();
+        let has_pffs = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
+        let busy = self.busy;
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("open")
+                    .icon(Icon::new(IconName::FolderOpen))
+                    .label("Open PFI…")
+                    .small()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_image(cx))),
+            )
+            .child(
+                Button::new("connect")
+                    .icon(Icon::new(IconName::Usb))
+                    .label("Connect P/ECE")
+                    .small()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            )
+            .child(
+                Button::new("close")
+                    .label("Close")
+                    .small()
+                    .disabled(busy || !open)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .child(div().w_4())
+            .child(
+                Button::new("write")
+                    .icon(Icon::new(IconName::ArrowRight))
+                    .label("Write…")
+                    .small()
+                    .disabled(busy || !has_pffs)
+                    .on_click(cx.listener(|this, _, _, cx| this.write_dialog(cx))),
+            )
+            .child(
+                Button::new("extract")
+                    .icon(Icon::new(IconName::ArrowLeft))
+                    .label("Copy to PC")
+                    .small()
+                    .disabled(busy || self.selected.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let names = this.selected_names();
+                        let dir = this.pc_dir.clone();
+                        this.extract_names(names, dir, cx)
+                    })),
+            )
+            .child(
+                Button::new("delete")
+                    .icon(Icon::new(IconName::Trash))
+                    .label("Delete")
+                    .small()
+                    .disabled(busy || self.selected.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
+            )
+            .child(
+                Button::new("refresh")
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .small()
+                    .tooltip("Refresh")
+                    .disabled(busy || !open)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+    }
+
+    fn pc_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let parent = self.pc_dir.parent().map(Path::to_path_buf);
+        div()
+            .id("pc-pane")
+            .flex()
+            .flex_col()
+            .w(relative(0.4))
+            .h_full()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(px(32.))
+                    .bg(theme.list_head)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        Button::new("pc-up")
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .xsmall()
+                            .tooltip("Parent folder")
+                            .disabled(parent.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(p) = parent.clone() {
+                                    this.set_pc_dir(p);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .child(self.pc_dir.display().to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("pc-drop")
+                    .test_support()
+                    .flex_1()
+                    .drag_over::<DraggedPffsFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener(|this, files: &DraggedPffsFiles, _, cx| {
+                        let dir = this.pc_dir.clone();
+                        this.extract_names(files.0.clone(), dir, cx);
+                    }))
+                    .child(
+                        uniform_list(
+                            "pc-list",
+                            self.pc_entries.len(),
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|ix| this.pc_row(ix, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .h_full(),
+                    ),
+            )
+    }
+
+    fn pc_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let entry = &self.pc_entries[ix];
+        let theme = cx.theme();
+        let selected = self.pc_selected.contains(&ix);
+        let dragged: Vec<PathBuf> = if selected {
+            self.pc_selected
+                .iter()
+                .filter_map(|&i| self.pc_entries.get(i))
+                .filter(|e| !e.is_dir)
+                .map(|e| e.path.clone())
+                .collect()
+        } else if entry.is_dir {
+            Vec::new()
+        } else {
+            vec![entry.path.clone()]
+        };
+        let label: SharedString = if dragged.len() == 1 {
+            entry.name.clone().into()
+        } else {
+            format!("{} files", dragged.len()).into()
+        };
+        let is_dir = entry.is_dir;
+        let path = entry.path.clone();
+        let mut row = div()
+            .id(("pc-row", ix))
+            .test_support()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(PC_ROW_HEIGHT))
+            .text_sm()
+            .when(selected, |d| d.bg(theme.list_active))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).small())
+            .child(div().flex_1().truncate().child(entry.name.clone()))
+            .child(div().text_color(theme.muted_foreground).child(if is_dir {
+                String::new()
+            } else {
+                format_size(entry.size)
+            }))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if is_dir && ev.click_count() >= 2 {
+                    this.set_pc_dir(path.clone());
+                } else {
+                    Self::click_select(&mut this.pc_selected, ix, ev.modifiers(), cx);
+                }
+                cx.notify();
+            }));
+        if !dragged.is_empty() {
+            row = row.on_drag(DraggedPcFiles(dragged), move |_, _, _, cx| {
+                cx.new(|_| DragPreview(label.clone()))
+            });
+        }
+        row.into_any_element()
+    }
+
+    fn pffs_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let header = match &self.snapshot {
+            None => "Nothing open".to_string(),
+            Some(s) => format!(
+                "{} — BIOS {}, {} KiB flash",
+                s.description,
+                piece_core::SystemInfo::version_string(s.sysinfo.bios_ver),
+                s.sysinfo.flash_size() / 1024
+            ),
+        };
+        let body: AnyElement = match &self.snapshot {
+            None => placeholder(
+                "Open a PFI image or connect a P/ECE. Files can then be dropped here.",
+                cx,
+            ),
+            Some(Snapshot {
+                pffs_error: Some(e), ..
+            }) => placeholder(e, cx),
+            Some(s) => uniform_list(
+                "pffs-list",
+                s.files.len(),
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    range.map(|ix| this.pffs_row(ix, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .h_full()
+            .into_any_element(),
+        };
+        div()
+            .id("pffs-pane")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(32.))
+                    .bg(theme.list_head)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(Icon::new(IconName::HardDrive).small())
+                    .child(div().text_sm().child(header)),
+            )
+            .child(
+                div()
+                    .id("pffs-drop")
+                    .test_support()
+                    .flex_1()
+                    .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+                    .drag_over::<DraggedPcFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.write_paths(paths.paths().to_vec(), cx)
+                    }))
+                    .on_drop(cx.listener(|this, files: &DraggedPcFiles, _, cx| {
+                        this.write_paths(files.0.clone(), cx)
+                    }))
+                    .child(body),
+            )
+    }
+
+    fn pffs_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(snap) = &self.snapshot else {
+            return div().into_any_element();
+        };
+        let file: &FileRow = &snap.files[ix];
+        let theme = cx.theme();
+        let selected = self.selected.contains(&ix);
+        let names = if selected {
+            self.selected_names()
+        } else {
+            vec![file.name.clone()]
+        };
+        let label: SharedString = if names.len() == 1 {
+            names[0].clone().into()
+        } else {
+            format!("{} files", names.len()).into()
+        };
+        let icon: AnyElement = match &file.icon_bmp {
+            Some(bmp) => img(Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp.to_vec())))
+                .size(px(32.))
+                .into_any_element(),
+            None => div()
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(file_icon(&file.name)))
+                .into_any_element(),
+        };
+        div()
+            .id(("pffs-row", ix))
+            .test_support()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .h(px(ROW_HEIGHT))
+            .when(selected, |d| d.bg(theme.list_active))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+            .child(icon)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .child(file.title.clone().unwrap_or_else(|| file.name.clone())),
+                    )
+                    .when(file.title.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(file.name.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format_size(file.size as u64)),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                Self::click_select(&mut this.selected, ix, ev.modifiers(), cx);
+                cx.notify();
+            }))
+            .on_drag(DraggedPffsFiles(names), move |_, _, _, cx| {
+                cx.new(|_| DragPreview(label.clone()))
+            })
+            .external_drag_payload({
+                let shared = self.shared.clone();
+                move |files: &DraggedPffsFiles, _, _| external_payload(&shared, &files.0)
+            })
+            .into_any_element()
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let usage = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.capacity_sectors > 0)
+            .map(|s| {
+                let used = s.capacity_sectors - s.free_sectors;
+                (
+                    used as f32 * 100. / s.capacity_sectors as f32,
+                    format!(
+                        "{} KiB free of {} KiB",
+                        s.free_sectors * 4,
+                        s.capacity_sectors * 4
+                    ),
+                )
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .h(px(28.))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_sm()
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(self.status.clone()),
+            )
+            .when_some(usage, |d, (percent, text)| {
+                d.child(div().w(px(160.)).child(Progress::new("usage").value(percent)))
+                    .child(div().text_color(theme.muted_foreground).child(text))
+            })
+    }
+}
+
+impl Render for PfiEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match &self.snapshot {
+            Some(s) => format!("pfiedit — {}", s.description),
+            None => "pfiedit".into(),
+        };
+        window.set_window_title(&title);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.pc_pane(cx))
+                    .child(self.pffs_pane(cx)),
+            )
+            .child(self.status_bar(cx))
+    }
+}
+
+/// When PFFS files are dragged out of the window, copy them into a temporary directory and hand those
+/// paths to the platform, so that they can be dropped into the OS file manager. Returns `None` (no
+/// outbound drag) while another operation holds the source.
+fn external_payload(shared: &Shared, names: &[String]) -> Option<ExternalDragPayload> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut guard = shared.try_lock().ok()?;
+    let src = guard.as_mut()?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("pfiedit-drag-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    backend::extract(src, names, &dir).ok()?;
+    Some(ExternalDragPayload::Files(FileDragPaths::new(
+        names.iter().map(|n| (dir.join(n), false)),
+    )))
+}
+
+fn placeholder(text: &str, cx: &App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_8()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn format_size(n: u64) -> String {
+    if n < 10 * 1024 {
+        format!("{n} B")
+    } else if n < 10 * 1024 * 1024 {
+        format!("{} KiB", n.div_ceil(1024))
+    } else {
+        format!("{} MiB", n.div_ceil(1024 * 1024))
+    }
+}
+
+/// Icon for a PFFS file without its own icon, by extension (the same groups as PFXA).
+fn file_icon(name: &str) -> IconName {
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    match ext {
+        "pex" => IconName::Gamepad2,
+        "fpk" | "par" | "pva" => IconName::Archive,
+        "ppd" | "ppg" | "ppx" | "gsm" => IconName::AudioLines,
+        "pmd" | "mod" | "xm" | "s3m" => IconName::Music,
+        "pid" | "pgd" | "psp" => IconName::Image,
+        _ => IconName::File,
+    }
+}

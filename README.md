@@ -6,7 +6,7 @@ pfiedit manages the flash file system (PFFS) of the Aquaplus P/ECE handheld, bot
 connected via USB and in PFI flash images used by emulators, with the same operations for both.
 It aims to be an open-source replacement for WinISD from the P/ECE SDK.
 
-Currently only the libraries and a command-line tool exist; the GUI is yet to come.
+There are libraries, a command-line tool and an early GUI prototype.
 
 ## Layout
 
@@ -15,6 +15,7 @@ Currently only the libraries and a command-line tool exist; the GUI is yet to co
 | `crates/piece-core` | PFI images, PFFS, SYSTEMINFO, `.pex` titles and icons, loading `.srf` and ELF programs. No OS or USB dependencies |
 | `crates/piece-usb` | USB communication with a real device (the same protocol as `pieceif.dll`). Uses [nusb](https://docs.rs/nusb), so no C library is needed |
 | `crates/pfiedit-cli` | The `pfiedit` command-line tool |
+| `crates/pfiedit-gui` | The `pfiedit-gui` GUI prototype, built with [gpui](https://gpui.rs) and [GPUI Kit](https://gpui-kit.com) |
 
 The PFFS is implemented on top of the `Flash` trait (read, erase a 4 KiB sector, program), so the same code
 works on a PFI image (`PfiImage`) and on a real device (`Piece`).
@@ -58,6 +59,29 @@ pfiedit capture screen.pgm              # screen capture
 
 The emulator (`piece-emu-system`) writes flash changes back to the PFI file while it runs,
 so do not edit a PFI image that is open in the emulator.
+
+## GUI (prototype)
+
+```sh
+cargo run --release -p pfiedit-gui -- [piece.pfi] [--dir DIR]
+```
+
+The window shows a folder of the PC on the left and the PFFS of a PFI image or a connected P/ECE on the right,
+with `.pex` titles and icons. Files are moved by drag and drop between the panes, from the OS file manager
+into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
+Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
+
+Building the GUI needs Rust 1.100 or later. On Linux, the X11 and Wayland development packages are needed
+as well (on Debian/Ubuntu: `libxkbcommon-x11-dev`, `libwayland-dev`, `libvulkan-dev` and friends).
+
+For development without a display, the `screenshot` feature renders the window offscreen
+(WGPU on Linux, e.g. with Mesa lavapipe; Metal on macOS) and enables UI tests that drive it with simulated
+pointer input:
+
+```sh
+cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
+cargo test -p pfiedit-gui --features screenshot
+```
 
 ## USB setup
 

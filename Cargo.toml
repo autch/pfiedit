@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/piece-core", "crates/piece-usb", "crates/pfiedit-cli"]
+members = ["crates/piece-core", "crates/piece-usb", "crates/pfiedit-cli", "crates/pfiedit-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,5 +14,6 @@ piece-usb = { path = "crates/piece-usb" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 encoding_rs = "0.8.44"
+gpui-kit = "0.12.0"
 nusb = "0.2.9"
 thiserror = "2.0.21"

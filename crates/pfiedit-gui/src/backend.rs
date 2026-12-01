@@ -1,0 +1,341 @@
+//! GUI-independent operations on what is open: a PFI image or a device connected via USB.
+//!
+//! Everything here is blocking (USB transfers can take seconds), so the GUI calls it from a background
+//! thread through a shared [`Shared`] handle.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, Result, bail};
+use piece_core::pex::{ICON_SIZE, PexInfo};
+use piece_core::{Flash, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, suggest_name, validate_name};
+use piece_usb::Piece;
+
+/// What is open.
+pub enum Source {
+    Image { path: PathBuf, pfi: PfiImage },
+    Device(Box<Piece>),
+}
+
+/// The open source, shared between the UI thread and background tasks.
+pub type Shared = Arc<Mutex<Option<Source>>>;
+
+impl Source {
+    pub fn open_image(path: &Path) -> Result<Self> {
+        let pfi = PfiImage::load(path).with_context(|| format!("cannot open {}", path.display()))?;
+        Ok(Source::Image {
+            path: path.to_path_buf(),
+            pfi,
+        })
+    }
+
+    pub fn connect() -> Result<Self> {
+        Ok(Source::Device(Box::new(Piece::open_first()?)))
+    }
+
+    fn flash(&mut self) -> &mut dyn Flash {
+        match self {
+            Source::Image { pfi, .. } => pfi,
+            Source::Device(p) => p.as_mut(),
+        }
+    }
+
+    /// Short description for the window title and the pane header.
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Image { path, .. } => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            Source::Device(p) if p.is_emergency_kernel() => "P/ECE (emergency kernel)".into(),
+            Source::Device(_) => "P/ECE (USB)".into(),
+        }
+    }
+
+    pub fn is_device(&self) -> bool {
+        matches!(self, Source::Device(_))
+    }
+
+    /// Changes to a PFI image are saved right away, so that an image behaves like a device.
+    fn save(&mut self) -> Result<()> {
+        if let Source::Image { path, pfi } = self
+            && pfi.is_modified()
+        {
+            pfi.save(&*path)
+                .with_context(|| format!("cannot save {}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// A row of the PFFS listing.
+#[derive(Clone)]
+pub struct FileRow {
+    pub name: String,
+    pub size: u32,
+    /// Title of a .pex.
+    pub title: Option<String>,
+    /// Icon of a .pex as a 32x32 BMP.
+    pub icon_bmp: Option<Arc<Vec<u8>>>,
+}
+
+/// Everything the UI shows about the open source.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub description: String,
+    pub is_device: bool,
+    pub sysinfo: SystemInfo,
+    pub files: Vec<FileRow>,
+    pub free_sectors: usize,
+    pub capacity_sectors: usize,
+    /// Why the PFFS cannot be shown (unformatted, emergency kernel, ...).
+    pub pffs_error: Option<String>,
+}
+
+/// Read the listing, including .pex titles and icons.
+pub fn snapshot(src: &mut Source) -> Snapshot {
+    let description = src.describe();
+    let is_device = src.is_device();
+    let sysinfo = *src.flash().sysinfo();
+    let mut snap = Snapshot {
+        description,
+        is_device,
+        sysinfo,
+        files: Vec::new(),
+        free_sectors: 0,
+        capacity_sectors: 0,
+        pffs_error: None,
+    };
+    if sysinfo.is_emergency_kernel() {
+        snap.pffs_error =
+            Some("The device is running the emergency kernel; the PFFS is not available.".into());
+        return snap;
+    }
+    let mut pffs = match Pffs::open(src.flash()) {
+        Ok(p) => p,
+        Err(e) => {
+            snap.pffs_error = Some(e.to_string());
+            return snap;
+        }
+    };
+    snap.free_sectors = pffs.free_sectors();
+    snap.capacity_sectors = pffs.capacity_sectors();
+    for f in pffs.files() {
+        let info = f
+            .name
+            .ends_with(".pex")
+            .then(|| pffs.read_file_head(&f.name, SECTOR_SIZE).ok())
+            .flatten()
+            .and_then(|head| PexInfo::parse(&head).ok());
+        snap.files.push(FileRow {
+            title: info.as_ref().and_then(|i| i.title.clone()),
+            icon_bmp: info.as_ref().and_then(|i| i.icon.as_ref()).map(|icon| {
+                Arc::new(gray_bmp(
+                    &upscale(&icon.to_gray8(), ICON_SIZE, ICON_SCALE),
+                    ICON_SIZE * ICON_SCALE,
+                ))
+            }),
+            name: f.name,
+            size: f.size,
+        });
+    }
+    snap
+}
+
+/// Result of an operation, shown in the status bar.
+pub struct Report {
+    pub message: String,
+    pub wear: WearStats,
+}
+
+fn wear_suffix(w: &WearStats) -> String {
+    format!(
+        " — sectors: {} erased, {} programmed, {} unchanged",
+        w.erased, w.programmed_only, w.unchanged
+    )
+}
+
+impl Report {
+    pub fn status_line(&self, is_device: bool) -> String {
+        if is_device {
+            format!("{}{}", self.message, wear_suffix(&self.wear))
+        } else {
+            self.message.clone()
+        }
+    }
+}
+
+/// Write PC files into the PFFS in one batch. Directories are skipped and names are fixed when needed.
+pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
+    let mut jobs = Vec::new();
+    let mut renamed = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            continue;
+        }
+        let host = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = if validate_name(&host).is_ok() {
+            host.clone()
+        } else {
+            let fixed =
+                suggest_name(&host).with_context(|| format!("{host}: cannot make a valid PFFS name"))?;
+            renamed.push(format!("{host} → {fixed}"));
+            fixed
+        };
+        let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        jobs.push((name, data));
+    }
+    if jobs.is_empty() {
+        bail!("no files to write");
+    }
+    let wear = {
+        let mut pffs = Pffs::open(src.flash())?;
+        pffs.batch(|b| {
+            for (name, data) in &jobs {
+                b.write_file(name, data)?;
+            }
+            Ok(())
+        })?;
+        pffs.wear_stats()
+    };
+    src.save()?;
+    let mut message = format!("Wrote {} file(s)", jobs.len());
+    if !renamed.is_empty() {
+        message.push_str(&format!(" (renamed: {})", renamed.join(", ")));
+    }
+    Ok(Report { message, wear })
+}
+
+/// Copy PFFS files into a PC directory.
+pub fn extract(src: &mut Source, names: &[String], dir: &Path) -> Result<Report> {
+    let mut pffs = Pffs::open(src.flash())?;
+    for name in names {
+        let data = pffs.read_file(name)?;
+        let dest = dir.join(name);
+        std::fs::write(&dest, data).with_context(|| format!("cannot write {}", dest.display()))?;
+    }
+    Ok(Report {
+        message: format!("Copied {} file(s) to {}", names.len(), dir.display()),
+        wear: WearStats::default(),
+    })
+}
+
+/// Delete PFFS files in one batch.
+pub fn delete(src: &mut Source, names: &[String]) -> Result<Report> {
+    let wear = {
+        let mut pffs = Pffs::open(src.flash())?;
+        pffs.batch(|b| {
+            for name in names {
+                b.delete_file(name)?;
+            }
+            Ok(())
+        })?;
+        pffs.wear_stats()
+    };
+    src.save()?;
+    Ok(Report {
+        message: format!("Deleted {} file(s)", names.len()),
+        wear,
+    })
+}
+
+/// Icons are enlarged with nearest-neighbour sampling so that they stay sharp on HiDPI displays.
+const ICON_SCALE: usize = 2;
+
+fn upscale(gray: &[u8], size: usize, scale: usize) -> Vec<u8> {
+    let big = size * scale;
+    (0..big * big)
+        .map(|i| gray[(i / big / scale) * size + (i % big) / scale])
+        .collect()
+}
+
+/// Encode an 8-bit grayscale square image as an uncompressed 24-bit BMP.
+fn gray_bmp(gray: &[u8], size: usize) -> Vec<u8> {
+    let row = size * 3;
+    let pad = (4 - row % 4) % 4;
+    let image_len = (row + pad) * size;
+    let mut b = Vec::with_capacity(54 + image_len);
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&((54 + image_len) as u32).to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(size as i32).to_le_bytes());
+    b.extend_from_slice(&(size as i32).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&(image_len as u32).to_le_bytes());
+    b.extend_from_slice(&[0; 16]);
+    // BMP rows are stored bottom-up.
+    for y in (0..size).rev() {
+        for &v in &gray[y * size..(y + 1) * size] {
+            b.extend_from_slice(&[v, v, v]);
+        }
+        b.extend(std::iter::repeat_n(0, pad));
+    }
+    b
+}
+
+/// A file or directory in the PC pane.
+#[derive(Clone)]
+pub struct PcEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// List a PC directory: directories first, then files, each sorted by name. Hidden entries are skipped.
+pub fn list_dir(dir: &Path) -> Result<Vec<PcEntry>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let Ok(e) = e else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(e.path()) else {
+            continue;
+        };
+        out.push(PcEntry {
+            name,
+            path: e.path(),
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upscale_nearest() {
+        let g = [1, 2, 3, 4];
+        assert_eq!(
+            upscale(&g, 2, 2),
+            [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]
+        );
+    }
+
+    #[test]
+    fn bmp_layout() {
+        let gray: Vec<u8> = (0..32 * 32).map(|i| (i % 256) as u8).collect();
+        let bmp = gray_bmp(&gray, 32);
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(bmp.len(), 54 + 32 * 32 * 3);
+        // first stored row is the bottom row (y = 31)
+        assert_eq!(bmp[54], gray[31 * 32]);
+    }
+}

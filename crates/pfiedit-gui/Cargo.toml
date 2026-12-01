@@ -1,0 +1,23 @@
+[package]
+name = "pfiedit-gui"
+description = "Graphical front end of pfiedit (prototype)"
+version.workspace = true
+edition.workspace = true
+# gpui-pre 0.3.15 uses APIs stabilized in Rust 1.100.
+rust-version = "1.100"
+license.workspace = true
+
+[[bin]]
+name = "pfiedit-gui"
+path = "src/main.rs"
+
+[features]
+# Headless screenshots and UI tests for development (`pfiedit-gui --screenshot out.png`).
+# Enables gpui's test support.
+screenshot = ["gpui-kit/test-support"]
+
+[dependencies]
+piece-core.workspace = true
+piece-usb.workspace = true
+anyhow.workspace = true
+gpui-kit.workspace = true

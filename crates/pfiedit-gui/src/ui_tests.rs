@@ -1,0 +1,100 @@
+//! UI tests driving the real window with simulated pointer input (needs the `screenshot` feature).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px, size};
+use piece_core::{FlashSize, Pffs, PfiImage};
+
+use crate::app::{PfiEditor, StartOptions};
+
+/// A fresh PFI with one file, and a PC directory with one file.
+fn fixture(name: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("pfiedit-ui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pc = root.join("pc");
+    std::fs::create_dir_all(&pc).unwrap();
+    std::fs::write(pc.join("hello.txt"), b"hello from the PC").unwrap();
+
+    let mut all = vec![0u8; 64];
+    all[8..28].copy_from_slice(b"Piece Kernel Program");
+    let pfi = PfiImage::from_all_bin(&all, FlashSize::K512).unwrap();
+    let mut pffs = Pffs::format(pfi).unwrap();
+    pffs.write_file("on_pece.dat", b"hello from the P/ECE").unwrap();
+    let image = root.join("test.pfi");
+    pffs.into_inner().save(&image).unwrap();
+    (image, pc)
+}
+
+fn files_in(image: &Path) -> Vec<String> {
+    let pffs = Pffs::open(PfiImage::load(image).unwrap()).unwrap();
+    pffs.files().into_iter().map(|f| f.name).collect()
+}
+
+fn open(cx: &mut TestAppContext, image: &Path, pc: &Path) -> (AnyWindowHandle, Entity<PfiEditor>) {
+    let start = StartOptions {
+        image: Some(image.to_path_buf()),
+        dir: Some(pc.to_path_buf()),
+    };
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            crate::window_options(size(px(960.), px(600.)), false),
+            cx,
+            move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
+        )
+        .unwrap()
+    });
+    (handle, view)
+}
+
+#[gpui_kit::test]
+async fn dragging_a_pc_file_onto_the_pffs_writes_it(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("put");
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(("pc-row", 0usize), "pffs-drop", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.try_find(("pffs-row", 1usize)).is_some()
+    })
+    .await;
+    assert_eq!(files_in(&image), vec!["on_pece.dat", "hello.txt"]);
+}
+
+#[gpui_kit::test]
+async fn dragging_a_pffs_file_onto_the_pc_pane_copies_it(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("get");
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(("pffs-row", 0usize), "pc-drop", cx);
+    })
+    .unwrap();
+    let copied = pc.join("on_pece.dat");
+    cx.wait_for(handle, Duration::from_secs(5), |_, _| copied.exists())
+        .await;
+    assert_eq!(std::fs::read(&copied).unwrap(), b"hello from the P/ECE");
+}
+
+#[gpui_kit::test]
+async fn deleting_asks_for_confirmation(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("delete");
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pffs-row", 0usize), cx);
+        window.click("delete", cx);
+    })
+    .unwrap();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Delete");
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.try_find(("pffs-row", 0usize)).is_none()
+    })
+    .await;
+    assert!(files_in(&image).is_empty());
+}
