@@ -1,77 +1,89 @@
 # pfiedit
 
-P/ECE のフラッシュファイルシステム (PFFS) を、実機（USB）とエミュレータ用の PFI イメージの両方で
-同じように操作するためのツールです。P/ECE SDK 付属の WinISD のオープンソースな代替を目指しています。
+[日本語版 (Japanese)](README.ja.md)
 
-現在はライブラリとコマンドライン版のみで、GUI はこれからです。
+pfiedit manages the flash file system (PFFS) of the Aquaplus P/ECE handheld, both on a real device
+connected via USB and in PFI flash images used by emulators, with the same operations for both.
+It aims to be an open-source replacement for WinISD from the P/ECE SDK.
 
-## 構成
+Currently only the libraries and a command-line tool exist; the GUI is yet to come.
 
-| クレート | 内容 |
+## Layout
+
+| Crate | Contents |
 |---|---|
-| `crates/piece-core` | PFI イメージ、PFFS、SYSTEMINFO、.pex（タイトル・アイコン）、.srf の解析。OS や USB に依存しない |
-| `crates/piece-usb` | 実機との USB 通信（pieceif.dll と同じプロトコル）。[nusb](https://docs.rs/nusb) を使うので C ライブラリ不要 |
-| `crates/pfiedit-cli` | コマンドライン版 `pfiedit` |
+| `crates/piece-core` | PFI images, PFFS, SYSTEMINFO, `.pex` titles and icons, loading `.srf` and ELF programs. No OS or USB dependencies |
+| `crates/piece-usb` | USB communication with a real device (the same protocol as `pieceif.dll`). Uses [nusb](https://docs.rs/nusb), so no C library is needed |
+| `crates/pfiedit-cli` | The `pfiedit` command-line tool |
 
-PFFS は `Flash` トレイト（フラッシュの読み出しと 4KB セクタ単位の書き換え）の上に実装してあり、
-PFI イメージ (`PfiImage`) と実機 (`Piece`) のどちらでも同じコードで動きます。
-実機ではセクタの書き換えをカーネルの消去・書き込みコマンドで行い、一連の操作の前後でアプリを停止・再開します。
-USB 経由で書き換えるのは PFFS 領域だけで、カーネル領域と先頭 2 セクタ（緊急カーネル）には書き込みません。
+The PFFS is implemented on top of the `Flash` trait (read, erase a 4 KiB sector, program), so the same code
+works on a PFI image (`PfiImage`) and on a real device (`Piece`).
+On a device, sectors are erased and programmed with the kernel's flash commands, and the running
+application is stopped and restarted around each batch of changes.
+Only the PFFS area is ever written over USB; the kernel area and the first two sectors
+(the emergency kernel) are never touched.
 
-### フラッシュの摩耗への配慮
+### Flash wear
 
-実機のフラッシュ（SST39VF400A / 39VF160）の書き換え耐性は、セクタあたり 10 万回程度（typical）です。
+The flash chips of the P/ECE (SST39VF400A / SST39VF160) are rated for about 100,000 erase cycles per
+sector (typical), so pfiedit tries hard to avoid unnecessary erases:
 
-- セクタは書く前に読んで比較し、内容が同じなら書き換えません。消去済みのセクタは消去を省きます。
-  ファイルの最後のセクタは、サイズより後ろの内容を問いません。
-- マスターブロックは位置が固定で、操作のたびに同じセクタを消去します。
-  `Pffs::batch` で複数の操作をまとめると、マスターブロックの書き換えは最後の 1 回だけになります（CLI の `put`・`rm` は複数ファイルを 1 回にまとめます）。
-  内容が変わらない操作（同じファイルの再書き込み、空の PFFS の初期化など）では書き換えません。
-- 同じセクタ数での上書きは、既定では変わったセクタだけをその場で書き換えます（`OverwritePolicy::InPlace`）。
-  途中で失敗しても元のファイルを残したい場合は `OverwritePolicy::CopyOnWrite` を選べます。
-- CLI は操作のたびに、消去・書き込みしたセクタ数を表示します。
+- Each sector is read and compared before writing. Identical sectors are left alone, and erased sectors
+  are programmed without erasing them first. In the last sector of a file, bytes beyond the file size
+  are ignored.
+- The master block lives at a fixed location and is erased on every change. `Pffs::batch` groups several
+  operations so that the master block is written only once at the end (the CLI's `put` and `rm` write all
+  given files in one batch). Operations that change nothing (rewriting an identical file, formatting an
+  already empty PFFS, ...) write nothing.
+- Overwriting a file with the same number of sectors rewrites only the changed sectors in place by default
+  (`OverwritePolicy::InPlace`). Choose `OverwritePolicy::CopyOnWrite` to keep the old file intact if the
+  operation is interrupted, at the cost of rewriting every sector of the file.
+- The CLI reports how many sectors were erased and programmed after each operation.
 
-## 使い方
+## Usage
 
 ```sh
 cargo build --release
-pfiedit -i piece.pfi ls                 # PFI の中身を一覧（.pex はタイトルも表示）
-pfiedit -i piece.pfi put game.pex       # 書き込み（同名は置き換え）
-pfiedit -i piece.pfi get game.sav -o .  # 取り出し
+pfiedit -i piece.pfi ls                 # list a PFI image (with .pex titles)
+pfiedit -i piece.pfi put game.pex       # write (replaces a file with the same name)
+pfiedit -i piece.pfi get game.sav -o .  # copy to the PC
 pfiedit -i piece.pfi rm game.sav
-pfiedit -i piece.pfi check              # 整合性の検査
+pfiedit -i piece.pfi check              # consistency check
 pfiedit mkpfi all.bin piece.pfi --size 2m
-pfiedit ls                              # -i を省略すると USB の実機が対象
-pfiedit rip piece.pfi                   # 実機のフラッシュを PFI に吸い出す
-pfiedit run hello.srf                   # .srf を転送して実行
-pfiedit capture screen.pgm              # 画面キャプチャ
+pfiedit ls                              # without -i, the device connected via USB is used
+pfiedit rip piece.pfi                   # dump the device's flash into a PFI image
+pfiedit run hello.elf                   # transfer a program (.srf or ELF) and run it
+pfiedit capture screen.pgm              # screen capture
 ```
 
-エミュレータ（piece-emu-system）は実行中にフラッシュへの書き込みを PFI へ書き戻すので、
-エミュレータで開いている PFI は編集しないでください。
+The emulator (`piece-emu-system`) writes flash changes back to the PFI file while it runs,
+so do not edit a PFI image that is open in the emulator.
 
-## USB の準備
+## USB setup
 
-- **Windows**: [Zadig](https://zadig.akeo.ie/) で `PIECE PME-001` に WinUSB ドライバを入れます（pieceif-libusb と同じ）。
-- **Linux**: `dist/linux/60-piece.rules` を `/etc/udev/rules.d/` に置きます。
-- **macOS**: 追加の設定は不要の見込みです（未確認）。
+- **Windows**: install the WinUSB driver for `PIECE PME-001` with [Zadig](https://zadig.akeo.ie/)
+  (the same setup as [pieceif-libusb](https://github.com/autch/pieceif-libusb)).
+- **Linux**: copy `dist/linux/60-piece.rules` to `/etc/udev/rules.d/`.
+- **macOS**: no setup should be needed (not yet verified).
 
-## テスト
+## Tests
 
 ```sh
 cargo test
 ```
 
-手元の PFI イメージや C 版ツールとの相互検証は、環境変数で有効になります。
+Additional checks against real PFI images and the C tools are enabled with environment variables:
 
-| 変数 | 内容 |
+| Variable | Meaning |
 |---|---|
-| `PFIEDIT_TEST_IMAGES` | .pfi を含むディレクトリ。全ファイルの読み出しと整合性を検査する |
-| `PFIEDIT_PFAR` | piece-emu の `pfar`。こちらで書いたファイルを pfar で読めること、その逆を確かめる |
-| `PFIEDIT_TEST_SRF` | `:` 区切りの .srf。解析できることを確かめる |
+| `PFIEDIT_TEST_IMAGES` | A directory containing `.pfi` files. Every file is read and the PFFS is checked |
+| `PFIEDIT_PFAR` | Path to `pfar` from piece-emu. Files written by pfiedit must be readable by pfar, and vice versa |
+| `PFIEDIT_TEST_SRF` | `.srf` files separated by `:`. They must parse |
+| `PFIEDIT_TEST_ELF` | ELF executables separated by `:`. They must parse |
+| `PFIEDIT_ELF2SRF` | Path to `elf2srf.py` from piece-toolchain-llvm. Each ELF in `PFIEDIT_TEST_ELF` is converted to an `.srf`, and both must load the same bytes at the same addresses |
 
-## ライセンス
+## License
 
-[The Unlicense](https://unlicense.org/)（パブリックドメイン）。
-PFFS・USB プロトコル・.srf の扱いは、P/ECE SDK の `sysdev/pcekn/file.c`、`tools/isd/pieceif.c`、
-`tools/isd/isdsub.c` を参考に新たに書いたものです。
+[The Unlicense](https://unlicense.org/) (public domain).
+The handling of the PFFS, the USB protocol and `.srf` files was newly written with reference to
+`sysdev/pcekn/file.c`, `tools/isd/pieceif.c` and `tools/isd/isdsub.c` of the P/ECE SDK.

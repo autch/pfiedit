@@ -3,32 +3,32 @@ use std::path::Path;
 
 use crate::{Error, FLASH_TOP, Flash, Result, SECTOR_SIZE, SystemInfo};
 
-/// PFI ヘッダのシグネチャ（ファイル上のバイト列は `'1' 'I' 'F' 'P'`）。
-/// 下位 8 ビットはバージョンとして扱い、照合しない。
+/// Signature of the PFI header (the bytes in the file are `'1' 'I' 'F' 'P'`).
+/// The low 8 bits are treated as a version and are not compared.
 pub const PFI_SIGNATURE: u32 = 0x5046_4931;
 
-/// ヘッダ（シグネチャ 4 + オフセット 4 + SYSTEMINFO 32）の大きさ。
+/// Size of the header (signature 4 + offset 4 + SYSTEMINFO 32).
 const PFI_HEADER_LEN: usize = 8 + SystemInfo::LEN;
 
-/// 新しく書き出す PFI で、フラッシュ本体を置くオフセット（16 バイト境界）。
-/// 古い PFI は 40 を使っているので、読むときは必ずヘッダの値に従う。
+/// Offset of the flash contents in newly written PFI files (16-byte aligned).
+/// Old PFI files use 40, so readers must always follow the value in the header.
 pub const PFI_IMAGE_OFFSET: u32 = 48;
 
-/// all.bin の先頭付近（オフセット 8）にある署名。
+/// Signature found near the beginning of all.bin (at offset 8).
 const KERNEL_SIGNATURE: &[u8] = b"Piece Kernel Program";
 
-/// all.bin を置く位置。先頭 2 セクタ（緊急カーネルの領域）の直後。
+/// Where all.bin is placed: right after the first two sectors (the emergency kernel area).
 const KERNEL_OFFSET: usize = 2 * SECTOR_SIZE;
 
-/// 実機のリセットベクタ（0xc02004、リトルエンディアン）。mkpfi が先頭セクタに置く。
+/// Reset vector of the device (0xc02004, little-endian). mkpfi puts it in the first sector.
 const BOOT_VECTOR: [u8; 4] = [0x04, 0x20, 0xc0, 0x00];
 
-/// 新規作成する PFI のフラッシュ容量。
+/// Flash size of a newly created PFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlashSize {
-    /// 512 KiB（SST39VF400A、初期の P/ECE）
+    /// 512 KiB (SST39VF400A, early P/ECE units)
     K512,
-    /// 2 MiB（SST39VF160）
+    /// 2 MiB (SST39VF160)
     M2,
 }
 
@@ -41,25 +41,25 @@ impl FlashSize {
     }
 }
 
-/// メモリ上に展開した PFI イメージ。
+/// A PFI image loaded into memory.
 #[derive(Debug, Clone)]
 pub struct PfiImage {
     sysinfo: SystemInfo,
-    /// 読み込んだファイルのシグネチャ（下位 8 ビットのバージョンを保存するため）。
+    /// Signature of the loaded file (kept to preserve the version in the low 8 bits).
     signature: u32,
-    /// 読み込んだファイルでのフラッシュ本体のオフセット（情報表示用）。
+    /// Offset of the flash contents in the loaded file (for information only).
     source_offset: u32,
-    /// フラッシュの中身（`FLASH_TOP` から `flash_size()` バイト）。
+    /// Flash contents (`flash_size()` bytes starting at `FLASH_TOP`).
     data: Vec<u8>,
     modified: bool,
 }
 
 impl PfiImage {
-    /// PFI ファイルのバイト列から読み込む。ファイルが短い場合、足りない部分は 0xff とする。
+    /// Load from the bytes of a PFI file. If the file is short, the missing part is filled with 0xff.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < PFI_HEADER_LEN {
             return Err(Error::Truncated {
-                what: "PFI ヘッダ",
+                what: "PFI header",
                 len: bytes.len(),
             });
         }
@@ -70,7 +70,7 @@ impl PfiImage {
         let offset = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
         if (offset as usize) < PFI_HEADER_LEN {
             return Err(Error::BadSystemInfo(format!(
-                "イメージのオフセットが小さすぎます ({offset})"
+                "image offset is too small ({offset})"
             )));
         }
         let sysinfo = SystemInfo::from_bytes(&bytes[8..PFI_HEADER_LEN])?;
@@ -95,7 +95,7 @@ impl PfiImage {
         Self::from_bytes(&std::fs::read(path)?)
     }
 
-    /// PFI ファイルのバイト列にする（フラッシュ本体のオフセットは常に 48）。
+    /// Serialize into a PFI file (the flash contents are always placed at offset 48).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PFI_IMAGE_OFFSET as usize + self.data.len());
         out.extend_from_slice(&self.signature.to_le_bytes());
@@ -106,7 +106,7 @@ impl PfiImage {
         out
     }
 
-    /// 同じディレクトリに一時ファイルを書いてから置き換える。
+    /// Write a temporary file in the same directory, then replace the target with it.
     pub fn save(&mut self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let dir = path
@@ -133,10 +133,10 @@ impl PfiImage {
         Ok(())
     }
 
-    /// all.bin（カーネルイメージ）から新しい PFI を作る（mkpfi 相当）。
+    /// Create a new PFI from all.bin (a kernel image), like mkpfi.
     ///
-    /// 実機の先頭 2 セクタにある緊急カーネルは all.bin に含まれないので、
-    /// 先頭セクタにはリセットベクタだけを置く（エミュレータはここから起動する）。
+    /// The emergency kernel in the first two sectors of a real device is not part of all.bin,
+    /// so only the reset vector is put in the first sector (the emulator boots from there).
     pub fn from_all_bin(all_bin: &[u8], size: FlashSize) -> Result<Self> {
         let sig_ok = all_bin
             .get(8..8 + KERNEL_SIGNATURE.len())
@@ -164,7 +164,7 @@ impl PfiImage {
         })
     }
 
-    /// 実機などから読み出したフラッシュの中身と SYSTEMINFO から作る。
+    /// Create from flash contents read from a device (or elsewhere) and its SYSTEMINFO.
     pub fn from_flash_contents(sysinfo: SystemInfo, mut data: Vec<u8>) -> Result<Self> {
         sysinfo.validate()?;
         data.resize(sysinfo.flash_size(), 0xff);
@@ -181,17 +181,17 @@ impl PfiImage {
         &self.data
     }
 
-    /// 読み込んだファイルでのフラッシュ本体のオフセット（旧形式は 40）。
+    /// Offset of the flash contents in the loaded file (40 for the old format).
     pub fn source_offset(&self) -> u32 {
         self.source_offset
     }
 
-    /// 前回の読み込み・保存の後に変更されたか。
+    /// Whether the image was modified since it was last loaded or saved.
     pub fn is_modified(&self) -> bool {
         self.modified
     }
 
-    /// SYSTEMINFO を書き換える。PFFS の範囲を変えるとフラッシュの大きさも変わる。
+    /// Replace SYSTEMINFO. Changing the PFFS range also changes the size of the flash.
     pub fn set_sysinfo(&mut self, sysinfo: SystemInfo) -> Result<()> {
         sysinfo.validate()?;
         self.data.resize(sysinfo.flash_size(), 0xff);
@@ -230,7 +230,7 @@ impl Flash for PfiImage {
         Ok(())
     }
 
-    /// 実機の NOR フラッシュと同じく、書き込みはビットを落とすだけ（現在値との AND）。
+    /// Like the real NOR flash, programming only clears bits (AND with the current value).
     fn program(&mut self, addr: u32, data: &[u8]) -> Result<()> {
         let offset = addr.wrapping_sub(FLASH_TOP) as usize % SECTOR_SIZE;
         if offset + data.len() > SECTOR_SIZE {
@@ -284,7 +284,7 @@ mod tests {
         let back = PfiImage::from_bytes(&bytes).unwrap();
         assert_eq!(back.data(), pfi.data());
 
-        // オフセット 40 の旧形式
+        // old format with offset 40
         let mut old = bytes[..PFI_HEADER_LEN].to_vec();
         old[4..8].copy_from_slice(&40u32.to_le_bytes());
         old.extend_from_slice(pfi.data());

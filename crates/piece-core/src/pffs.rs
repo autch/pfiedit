@@ -1,12 +1,12 @@
-//! PFFS（P/ECE Flash File System）。
+//! PFFS (P/ECE Flash File System).
 //!
-//! PFFS の先頭セクタ（`pffs_top`）がマスターブロックで、署名・ディレクトリ 96 個・FAT 496 個を持つ。
-//! 1 セクタは 4096 バイト。FAT のインデックスは PFFS 先頭からのセクタ番号で、0 はマスターブロック自身。
-//! 階層ディレクトリはなく、ファイル名は `[0-9a-z_]{1,8}(\.[0-9a-z_]{1,3})?`。
+//! The first sector of the PFFS (`pffs_top`) is the master block, holding a signature, 96 directory entries and 496 FAT entries.
+//! A sector is 4096 bytes. FAT indices are sector numbers counted from the start of the PFFS; 0 is the master block itself.
+//! There are no subdirectories, and file names must match `[0-9a-z_]{1,8}(\.[0-9a-z_]{1,3})?`.
 //!
-//! 書き換えの方針は P/ECE カーネル (`sysdev/pcekn/file.c`) と isd (`isdsub.c`) に従う。
-//! ただしファイルの上書きでは、空きが足りる限り旧データと別のセクタへ書き、
-//! 最後にマスターブロックを書き換える（途中で失敗しても元のファイルが残る）。
+//! The on-flash format follows the P/ECE kernel (`sysdev/pcekn/file.c`) and isd (`isdsub.c`).
+//! To limit flash wear, changes are grouped into batches that write the master block once at the end,
+//! and sectors are compared before they are rewritten (see [`Pffs::batch`] and [`OverwritePolicy`]).
 
 use std::collections::HashSet;
 
@@ -16,16 +16,16 @@ use crate::{Error, Flash, Result, SECTOR_SIZE, sector_count};
 pub const MAX_DIR: usize = 96;
 pub const MAX_FAT: usize = 496;
 
-/// 空きセクタ。
+/// Free sector.
 pub const FAT_FREE: u16 = 0xffff;
-/// チェーンの終端。
+/// End of a chain.
 pub const FAT_END: u16 = 0xeeee;
-/// PFFS の範囲外（512KB 版などで FAT の後半が使えない部分）。
+/// Outside the PFFS (the unusable tail of the FAT, e.g. on 512 KiB units).
 pub const FAT_INVALID: u16 = 0xdddd;
-/// システム用（マスターブロック）。
+/// Reserved for the system (the master block).
 pub const FAT_SYSTEM: u16 = 0xcccc;
 
-/// マスターブロックの署名。
+/// Signature of the master block.
 pub const PFFS_SIGNATURE: &[u8] = b"PFFS Master Block";
 
 const MARK_LEN: usize = 32;
@@ -33,13 +33,13 @@ const DIR_LEN: usize = 32;
 const NAME_LEN: usize = 24;
 const _: () = assert!(MARK_LEN + DIR_LEN * MAX_DIR + 2 * MAX_FAT == SECTOR_SIZE);
 
-/// ディレクトリエントリ（32 バイト）。
+/// A directory entry (32 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirEntry {
     pub name: [u8; NAME_LEN],
     pub attr: u8,
     pub resv: u8,
-    /// 先頭セクタの番号（空ファイルは `FAT_END`）。
+    /// First sector of the file (`FAT_END` for an empty file).
     pub chain: u16,
     pub size: u32,
 }
@@ -53,12 +53,12 @@ impl DirEntry {
         size: 0xffff_ffff,
     };
 
-    /// 使用中か（名前の先頭が 0 でも 0xff でもない）。
+    /// Whether the entry is in use (the first byte of the name is neither 0 nor 0xff).
     pub fn is_used(&self) -> bool {
         !matches!(self.name[0], 0 | 0xff)
     }
 
-    /// NUL までの名前。
+    /// The name up to the first NUL.
     pub fn name_str(&self) -> String {
         let end = self.name.iter().position(|&c| c == 0).unwrap_or(NAME_LEN);
         String::from_utf8_lossy(&self.name[..end]).into_owned()
@@ -83,7 +83,7 @@ impl DirEntry {
     }
 }
 
-/// マスターブロック（4096 バイト）。
+/// The master block (4096 bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasterBlock {
     pub mark_ptr: u32,
@@ -97,7 +97,7 @@ impl MasterBlock {
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         if b.len() < SECTOR_SIZE {
             return Err(Error::Truncated {
-                what: "マスターブロック",
+                what: "master block",
                 len: b.len(),
             });
         }
@@ -138,7 +138,7 @@ impl MasterBlock {
         b
     }
 
-    /// 初期化直後のマスターブロック（isd の `ismPFFSInit` と同じ内容）。
+    /// A freshly formatted master block (the same contents as `ismPFFSInit` in isd).
     pub fn formatted(pffs_top: u32, max_fat: usize) -> Self {
         let mut signature = [0u8; 24];
         signature[..PFFS_SIGNATURE.len()].copy_from_slice(PFFS_SIGNATURE);
@@ -161,10 +161,10 @@ impl MasterBlock {
     }
 }
 
-/// ファイル一覧の 1 項目。
+/// One entry of a file listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
-    /// ディレクトリ上の位置（0〜95）。
+    /// Position in the directory (0-95).
     pub index: usize,
     pub name: String,
     pub attr: u8,
@@ -172,16 +172,16 @@ pub struct FileEntry {
     pub chain: u16,
 }
 
-/// 検査で見つかった問題の重さ。
+/// How serious a problem found by the check is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
-    /// 読み書きには影響しない不整合。
+    /// An inconsistency that does not affect reading or writing.
     Warning,
-    /// ファイルが正しく読めない、または書き込みで他のファイルを壊しうる不整合。
+    /// An inconsistency that makes a file unreadable, or could let a write damage other files.
     Error,
 }
 
-/// [`Pffs::check`] が見つけた問題。
+/// A problem found by [`Pffs::check`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub severity: Severity,
@@ -209,29 +209,29 @@ impl Problem {
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let tag = match self.severity {
-            Severity::Warning => "警告",
-            Severity::Error => "エラー",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
         };
         write!(f, "{tag}: {}", self.message)
     }
 }
 
-/// ファイル名が PFFS の規則に合わない理由。
+/// Why a file name is not allowed on the PFFS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
-    #[error("名前が空です")]
+    #[error("the name is empty")]
     EmptyBase,
-    #[error("名前部分は 8 文字までです")]
+    #[error("the base name must be at most 8 characters")]
     BaseTooLong,
-    #[error("拡張子が空です")]
+    #[error("the extension is empty")]
     EmptyExt,
-    #[error("拡張子は 3 文字までです")]
+    #[error("the extension must be at most 3 characters")]
     ExtTooLong,
-    #[error("使える文字は小文字の英字・数字・'_' だけです")]
+    #[error("only lowercase letters, digits and '_' are allowed")]
     BadChar,
 }
 
-/// ファイル名を検査する（カーネルの `check_fname` と同じ規則）。
+/// Validate a file name (the same rules as `check_fname` in the kernel).
 pub fn validate_name(name: &str) -> Result<(), NameError> {
     let ok = |c: u8| c.is_ascii_digit() || c.is_ascii_lowercase() || c == b'_';
     let (base, ext) = match name.split_once('.') {
@@ -268,7 +268,7 @@ fn check_name(name: &str) -> Result<()> {
     })
 }
 
-/// PC 側のファイル名から PFFS で使える名前の候補を作る（英大文字は小文字に、使えない文字は '_' に）。
+/// Suggest a valid PFFS name for a PC file name (uppercase letters are lowercased, invalid characters become '_').
 pub fn suggest_name(host_name: &str) -> Option<String> {
     let fix = |s: &str, max: usize| -> String {
         s.chars()
@@ -322,7 +322,7 @@ impl MasterBlock {
         self.fat[..max_fat].iter().filter(|&&f| f == FAT_FREE).count()
     }
 
-    /// ファイルのサイズに必要な数だけチェーンをたどる。範囲外・循環はエラー。
+    /// Follow the chain for as many sectors as the file size needs. Out-of-range sectors and loops are errors.
     fn chain_of(&self, d: &DirEntry, sectors_needed: usize, max_fat: usize) -> Result<Vec<u16>> {
         let broken = |detail: String| Error::BrokenChain {
             name: d.name_str(),
@@ -333,10 +333,10 @@ impl MasterBlock {
         let mut s = d.chain;
         for _ in 0..sectors_needed {
             if s as usize >= max_fat || s == 0 {
-                return Err(broken(format!("セクタ番号 0x{s:04x} が範囲外です")));
+                return Err(broken(format!("sector number 0x{s:04x} is out of range")));
             }
             if !seen.insert(s) {
-                return Err(broken(format!("セクタ {s} でチェーンが循環しています")));
+                return Err(broken(format!("chain loops at sector {s}")));
             }
             out.push(s);
             s = self.fat[s as usize];
@@ -344,7 +344,7 @@ impl MasterBlock {
         Ok(out)
     }
 
-    /// 解放のために、終端までチェーンをたどる（壊れていても途中まで返す）。
+    /// Follow the chain up to its end in order to free it (returns what could be followed if it is broken).
     fn chain_lenient(&self, d: &DirEntry, max_fat: usize) -> Vec<u16> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -363,24 +363,24 @@ fn entry_name(name: &str) -> [u8; NAME_LEN] {
     n
 }
 
-/// 既存ファイルを同じセクタ数で上書きするときの方針。
+/// How to overwrite an existing file that keeps the same number of sectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverwritePolicy {
-    /// 内容が変わったセクタだけをその場で書き換える。書き換え回数が最も少なく、
-    /// サイズも同じならマスターブロックも書き換えない。
-    /// 途中で失敗すると、そのファイルの中身が新旧混在しうる（他のファイルは壊れない）。
+    /// Rewrite only the sectors whose contents changed, in place. This rewrites the fewest sectors,
+    /// and if the size is unchanged the master block is not rewritten either.
+    /// If interrupted, the file may end up with a mix of old and new contents (other files are not affected).
     #[default]
     InPlace,
-    /// 常に空きセクタへ書いてから、マスターブロックで切り替える。
-    /// 途中で失敗しても元のファイルが残るが、ファイルの全セクタを書き換える。
+    /// Always write to free sectors first, then switch over in the master block.
+    /// The old file survives an interruption, but every sector of the file is rewritten.
     CopyOnWrite,
 }
 
-/// フラッシュ上の PFFS。
+/// The PFFS on a flash.
 ///
-/// 書き換えはすべて [`Pffs::batch`] の中で行い、マスターブロックはバッチの最後に一度だけ書く。
-/// マスターブロックは位置が固定で、操作のたびに同じセクタを消去するため、
-/// 複数ファイルの操作は 1 つのバッチにまとめること。
+/// All changes go through [`Pffs::batch`], which writes the master block only once, at the end of the batch.
+/// The master block has a fixed location and the same sector is erased on every change,
+/// so operations on several files should be grouped into one batch.
 pub struct Pffs<F: Flash> {
     flash: F,
     msb: MasterBlock,
@@ -391,7 +391,7 @@ pub struct Pffs<F: Flash> {
 }
 
 impl<F: Flash> Pffs<F> {
-    /// マスターブロックを読み込んで開く。
+    /// Open by reading the master block.
     pub fn open(mut flash: F) -> Result<Self> {
         let (top, max_fat) = Self::geometry(&flash)?;
         let msb = Self::read_msb(&mut flash, top)?;
@@ -412,7 +412,7 @@ impl<F: Flash> Pffs<F> {
         }
     }
 
-    /// PFFS を初期化する（全ファイルが消える）。既に空の状態なら書き換えない。
+    /// Format the PFFS (all files are lost). Nothing is written if it is already empty.
     pub fn format(mut flash: F) -> Result<Self> {
         let (top, max_fat) = Self::geometry(&flash)?;
         let msb = MasterBlock::formatted(top, max_fat);
@@ -439,7 +439,7 @@ impl<F: Flash> Pffs<F> {
         MasterBlock::from_bytes(&buf)
     }
 
-    /// マスターブロックを読み直す（実機側で内容が変わった場合など）。
+    /// Read the master block again (e.g. after the device changed it).
     pub fn reload(&mut self) -> Result<()> {
         let msb = Self::read_msb(&mut self.flash, self.top)?;
         if !msb.has_signature() {
@@ -473,12 +473,12 @@ impl<F: Flash> Pffs<F> {
         self.policy = policy;
     }
 
-    /// これまでに行った書き換えの集計。
+    /// Counts of the sector rewrites performed so far.
     pub fn wear_stats(&self) -> WearStats {
         self.stats
     }
 
-    /// FAT のうち PFFS の範囲内にある数（マスターブロックを含む）。
+    /// Number of FAT entries within the PFFS range (including the master block).
     pub fn max_fat(&self) -> usize {
         self.max_fat
     }
@@ -495,7 +495,7 @@ impl<F: Flash> Pffs<F> {
         self.msb.free_sectors(self.max_fat)
     }
 
-    /// ファイルに使えるセクタの総数（システム用・範囲外を除く）。
+    /// Total number of sectors available for files (excluding system and out-of-range sectors).
     pub fn capacity_sectors(&self) -> usize {
         self.msb.fat[..self.max_fat]
             .iter()
@@ -521,7 +521,7 @@ impl<F: Flash> Pffs<F> {
         self.read_file_head(name, usize::MAX)
     }
 
-    /// ファイルの先頭から最大 `max_len` バイトを読む（.pex のヘッダだけ欲しい場合など）。
+    /// Read up to `max_len` bytes from the beginning of a file (e.g. just the header of a .pex).
     pub fn read_file_head(&mut self, name: &str, max_len: usize) -> Result<Vec<u8>> {
         let idx = self
             .msb
@@ -544,15 +544,15 @@ impl<F: Flash> Pffs<F> {
 
     fn write_sector(&mut self, sector: u16, data: &[u8]) -> Result<()> {
         let addr = self.sector_addr(sector)?;
-        // サイズより後ろは読まれないので、最後のセクタの余りは問わない。
+        // Nothing beyond the file size is ever read, so the rest of the last sector does not matter.
         let u = update_sector_data(&mut self.flash, addr, data)?;
         self.stats.record(u);
         Ok(())
     }
 
-    /// 一連の書き換えをまとめて行う。マスターブロックは最後に一度だけ（変化があった場合のみ）書く。
+    /// Perform a series of changes together. The master block is written only once at the end, and only if it changed.
     ///
-    /// 途中の操作が失敗した場合も、それまでに成功した操作は反映してからエラーを返す。
+    /// If an operation fails, the operations that succeeded before it are still applied before the error is returned.
     pub fn batch<T>(&mut self, f: impl FnOnce(&mut Batch<'_, F>) -> Result<T>) -> Result<T> {
         self.flash.begin_update()?;
         let mut b = Batch {
@@ -576,7 +576,7 @@ impl<F: Flash> Pffs<F> {
         Ok(v)
     }
 
-    /// ファイルを書き込む。同名のファイルがあれば置き換える。
+    /// Write a file, replacing an existing file with the same name.
     pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
         self.batch(|b| b.write_file(name, data))
     }
@@ -589,14 +589,14 @@ impl<F: Flash> Pffs<F> {
         self.batch(|b| b.rename_file(old, new))
     }
 
-    /// 整合性を検査し、見つかった問題を列挙する（空なら問題なし）。
+    /// Check the consistency and list the problems found (empty if there are none).
     pub fn check(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut owner: Vec<Option<usize>> = vec![None; self.max_fat];
         for (i, d) in self.msb.dir.iter().enumerate().filter(|(_, d)| d.is_used()) {
             let name = d.name_str();
             if let Err(e) = validate_name(&name) {
-                problems.push(Problem::warning(format!("{name}: ファイル名が不正です（{e}）")));
+                problems.push(Problem::warning(format!("{name}: invalid file name ({e})")));
             }
             let needed = sector_count(d.size as usize);
             match self.chain_of(d, needed) {
@@ -605,17 +605,17 @@ impl<F: Flash> Pffs<F> {
                     for &s in &chain {
                         match owner[s as usize] {
                             Some(j) => problems.push(Problem::error(format!(
-                                "{name}: セクタ {s} が {} と重複しています",
+                                "{name}: sector {s} is also used by {}",
                                 self.msb.dir[j].name_str()
                             ))),
                             None => owner[s as usize] = Some(i),
                         }
                     }
                     let last = chain.last().map(|&s| self.msb.fat[s as usize]).unwrap_or(d.chain);
-                    // カーネルはサイズを見て読むので、終端の値が違っても読み出しには影響しない。
+                    // The kernel reads by size, so a wrong terminator value does not affect reading.
                     if last != FAT_END {
                         problems.push(Problem::warning(format!(
-                            "{name}: チェーンが終端 (0x{FAT_END:04x}) で終わっていません（0x{last:04x}）"
+                            "{name}: chain does not end with the terminator 0x{FAT_END:04x} (found 0x{last:04x})"
                         )));
                     }
                 }
@@ -629,7 +629,7 @@ impl<F: Flash> Pffs<F> {
         {
             if f != FAT_FREE && f != FAT_INVALID && f != FAT_SYSTEM && o.is_none() {
                 problems.push(Problem::warning(format!(
-                    "セクタ {s} は使用中ですが、どのファイルにも属していません"
+                    "sector {s} is marked as used but belongs to no file"
                 )));
             }
         }
@@ -637,15 +637,15 @@ impl<F: Flash> Pffs<F> {
     }
 }
 
-/// [`Pffs::batch`] の中で使う操作。ディレクトリと FAT の変更は作業用のコピーに溜め、
-/// バッチの最後にマスターブロックへまとめて書く。
+/// Operations inside [`Pffs::batch`]. Directory and FAT changes are collected in a working copy
+/// and written to the master block together at the end of the batch.
 pub struct Batch<'a, F: Flash> {
     pffs: &'a mut Pffs<F>,
     work: MasterBlock,
 }
 
 impl<F: Flash> Batch<'_, F> {
-    /// このバッチでの変更を反映したファイル一覧。
+    /// File listing including the changes made in this batch.
     pub fn files(&self) -> Vec<FileEntry> {
         self.work.files()
     }
@@ -654,7 +654,7 @@ impl<F: Flash> Batch<'_, F> {
         self.work.free_sectors(self.pffs.max_fat)
     }
 
-    /// ファイルを書き込む。同名のファイルがあれば置き換える。内容が同じなら何もしない。
+    /// Write a file, replacing an existing file with the same name. Nothing is done if the contents are the same.
     pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
         check_name(name)?;
         let max_fat = self.pffs.max_fat;
@@ -667,7 +667,7 @@ impl<F: Flash> Batch<'_, F> {
 
         if let Some(idx) = existing {
             let d = self.work.dir[idx];
-            // 中身が同じなら書き換えない。
+            // Do not rewrite anything if the contents are the same.
             if d.size == size
                 && self
                     .pffs
@@ -678,7 +678,7 @@ impl<F: Flash> Batch<'_, F> {
             {
                 return Ok(());
             }
-            // 同じセクタ数なら、変わったセクタだけをその場で書き換える。
+            // With the same number of sectors, rewrite only the changed sectors in place.
             let old_needed = sector_count(d.size as usize);
             if self.pffs.policy == OverwritePolicy::InPlace
                 && old_needed == needed
@@ -687,7 +687,7 @@ impl<F: Flash> Batch<'_, F> {
                 for (chunk, &s) in data.chunks(SECTOR_SIZE).zip(&chain) {
                     self.pffs.write_sector(s, chunk)?;
                 }
-                // 既存のチェーンが長すぎる場合の余りは解放し、終端を正す。
+                // Free any excess sectors of an over-long chain and fix the terminator.
                 for s in self.work.chain_lenient(&d, max_fat) {
                     if !chain.contains(&s) {
                         self.work.fat[s as usize] = FAT_FREE;
@@ -715,8 +715,8 @@ impl<F: Flash> Batch<'_, F> {
                 .ok_or(Error::DirectoryFull(MAX_DIR))?,
         };
 
-        // まだマスターブロックに書かれていない変更で空いたセクタ（このバッチで削除・置換したもの）は、
-        // バッチが途中で失敗したときに元のファイルを壊さないよう、最後の手段として使う。
+        // Sectors freed by changes not yet written to the master block (deleted or replaced in this batch) are used
+        // only as a last resort, so that an interrupted batch does not damage the original files.
         let committed = &self.pffs.msb.fat;
         let free_now = |s: u16| self.work.fat[s as usize] == FAT_FREE;
         let mut sectors: Vec<u16> = (1..max_fat as u16)
@@ -827,7 +827,7 @@ mod tests {
         let msb = p.master_block();
         assert_eq!(msb.mark_ptr, 0x00c2_8004);
         assert_eq!(msb.fat[0], FAT_SYSTEM);
-        // 512KB: PFFS は 0xc28000-0xc80000 = 88 セクタ
+        // 512 KiB: the PFFS spans 0xc28000-0xc80000 = 88 sectors
         assert_eq!(p.max_fat(), 88);
         assert_eq!(msb.fat[88], FAT_INVALID);
         assert_eq!(p.free_sectors(), 87);
@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(p.free_sectors(), 87 - 3);
         assert!(p.check().is_empty());
 
-        // 再オープンしても同じ内容
+        // the same contents after reopening
         let mut p = Pffs::open(p.into_inner()).unwrap();
         assert_eq!(p.read_file("test.bin").unwrap(), data);
         assert_eq!(p.read_file_head("test.bin", 5).unwrap(), &data[..5]);
@@ -946,13 +946,13 @@ mod tests {
     }
 }
 
-/// フラッシュの書き換え回数に関するテスト。
+/// Tests about the number of flash rewrites.
 #[cfg(test)]
 mod wear_tests {
     use super::*;
     use crate::{FLASH_TOP, FlashSize, PfiImage, SystemInfo};
 
-    /// 消去・書き込みの呼び出しを記録し、指定回数の書き込み後に失敗させられる Flash。
+    /// A Flash that records erase/program calls and can be made to fail after a given number of programs.
     struct Counting {
         inner: PfiImage,
         erases: Vec<u32>,
@@ -996,7 +996,7 @@ mod wear_tests {
         }
         fn program(&mut self, addr: u32, data: &[u8]) -> Result<()> {
             if self.fail_after_programs.is_some_and(|n| self.programs.len() >= n) {
-                return Err(Error::Device("USB が切れた（テスト）".into()));
+                return Err(Error::Device("USB disconnected (test)".into()));
             }
             self.programs.push(addr);
             self.inner.program(addr, data)
@@ -1019,7 +1019,7 @@ mod wear_tests {
         })
         .unwrap();
         assert_eq!(p.flash().msb_erases(), 1);
-        // 新品のイメージなのでデータセクタは消去済みで、消去は不要
+        // a fresh image: the data sectors are already erased, so no erase is needed
         assert_eq!(p.flash().erases.len(), 1);
         assert_eq!(p.files().len(), 2);
     }
@@ -1032,7 +1032,7 @@ mod wear_tests {
         p.write_file("a.bin", &sectors(3, 7)).unwrap();
         assert!(p.flash().erases.is_empty());
         assert!(p.flash().programs.is_empty());
-        // 既に空の PFFS の初期化も書き換えない
+        // formatting an already empty PFFS writes nothing either
         let mut c = Counting::new();
         c.reset();
         let p = Pffs::format(c).unwrap();
@@ -1049,13 +1049,13 @@ mod wear_tests {
 
         data[SECTOR_SIZE * 2 + 10] = 0;
         p.write_file("a.bin", &data).unwrap();
-        // 変わった 1 セクタだけ。サイズもチェーンも同じなのでマスターブロックは書かない
+        // only the one changed sector; size and chain are unchanged, so the master block is not written
         assert_eq!(p.flash().erases.len(), 1);
         assert_eq!(p.flash().msb_erases(), 0);
         assert_eq!(p.find("a.bin").unwrap().chain, chain);
         assert_eq!(p.read_file("a.bin").unwrap(), data);
 
-        // 同じセクタ数でサイズだけ縮む場合は、データは書き換えずマスターブロックだけ書き換わる
+        // same number of sectors but smaller size: the data is not rewritten, only the master block
         p.flash_mut().reset();
         p.write_file("a.bin", &data[..data.len() - 1]).unwrap();
         assert_eq!(p.flash().msb_erases(), 1);

@@ -1,10 +1,11 @@
-//! pfiedit のコマンドライン版。PFI イメージ（`--image`）または USB 接続の実機を操作する。
+//! Command-line front end of pfiedit. Operates on a PFI image (`--image`) or a P/ECE connected via USB.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use piece_core::pex::PexInfo;
+use piece_core::program::Program;
 use piece_core::{Flash, FlashSize, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, suggest_name, validate_name};
 use piece_usb::Piece;
 
@@ -12,10 +13,10 @@ use piece_usb::Piece;
 #[command(
     name = "pfiedit",
     version,
-    about = "P/ECE のフラッシュファイルシステム (PFFS) と PFI イメージを操作します"
+    about = "Manage the P/ECE flash file system (PFFS) on a real device or in a PFI image"
 )]
 struct Cli {
-    /// 操作する PFI イメージ。省略すると USB で接続した実機を操作する
+    /// PFI image to operate on. Without this option, the P/ECE connected via USB is used
     #[arg(short, long, global = true, value_name = "PFI")]
     image: Option<PathBuf>,
 
@@ -25,66 +26,66 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// SYSTEMINFO と PFFS の使用状況を表示する
+    /// Show SYSTEMINFO and PFFS usage
     Info,
-    /// ファイル一覧を表示する
+    /// List files
     Ls,
-    /// PC のファイルを書き込む（同名のファイルは置き換える）
+    /// Write files from the PC (existing files with the same name are replaced)
     Put {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// PFFS 上の名前（ファイルを 1 つだけ指定した場合）
+        /// Name on the PFFS (only when a single file is given)
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
-        /// PFFS で使えない名前を自動で直す（小文字化、使えない文字を '_' に）
+        /// Fix names not allowed on the PFFS (lowercase them, replace invalid characters with '_')
         #[arg(long)]
         fix_names: bool,
     },
-    /// ファイルを PC へ取り出す
+    /// Copy files to the PC
     Get {
         #[arg(required = true)]
         names: Vec<String>,
-        /// 保存先のディレクトリ
+        /// Destination directory
         #[arg(short, long, default_value = ".")]
         output: PathBuf,
     },
-    /// ファイルを削除する
+    /// Delete files
     Rm {
         #[arg(required = true)]
         names: Vec<String>,
     },
-    /// ファイル名を変更する
+    /// Rename a file
     Mv { old: String, new: String },
-    /// PFFS の整合性を検査する
+    /// Check the consistency of the PFFS
     Check,
-    /// PFFS を初期化する（全ファイルが消える）
+    /// Format the PFFS (all files are lost)
     Format {
-        /// 確認のため必須
+        /// Required to confirm
         #[arg(long)]
         yes: bool,
     },
-    /// all.bin から新しい PFI を作る
+    /// Create a new PFI image from all.bin
     Mkpfi {
         all_bin: PathBuf,
         output: PathBuf,
         #[arg(long, value_enum, default_value_t = Size::K512)]
         size: Size,
-        /// 作成後に PFFS を初期化する（all.bin に PFFS が含まれていない場合）
+        /// Format the PFFS after creation (if all.bin does not contain one)
         #[arg(long)]
         format: bool,
     },
-    /// 実機のフラッシュ全体を PFI に吸い出す
+    /// Dump the whole flash of the device into a PFI image
     Rip { output: PathBuf },
-    /// 接続されている P/ECE を一覧する
+    /// List connected P/ECE devices
     Devices,
-    /// .srf を実機へ転送して実行する
+    /// Transfer a program (.srf or ELF) to the device and run it
     Run {
-        srf: PathBuf,
-        /// 転送するだけで実行しない
+        program: PathBuf,
+        /// Only transfer, do not run
         #[arg(long)]
         no_run: bool,
     },
-    /// 実機の画面をキャプチャして PGM 画像に保存する
+    /// Capture the device's screen into a PGM image
     Capture { output: PathBuf },
 }
 
@@ -96,7 +97,7 @@ enum Size {
     M2,
 }
 
-/// 操作対象（PFI ファイルまたは実機）。
+/// What we operate on: a PFI file or a real device.
 enum Target {
     Image { path: PathBuf, pfi: PfiImage },
     Usb(Piece),
@@ -106,7 +107,7 @@ impl Target {
     fn open(image: Option<&Path>) -> Result<Self> {
         match image {
             Some(path) => {
-                let pfi = PfiImage::load(path).with_context(|| format!("{} を開けません", path.display()))?;
+                let pfi = PfiImage::load(path).with_context(|| format!("cannot open {}", path.display()))?;
                 Ok(Target::Image {
                     path: path.to_path_buf(),
                     pfi,
@@ -115,7 +116,7 @@ impl Target {
             None => {
                 let piece = Piece::open_first()?;
                 if piece.is_emergency_kernel() {
-                    eprintln!("注意: 緊急カーネルで動作しています。PFFS は操作できません。");
+                    eprintln!("note: the device is running the emergency kernel; the PFFS is not available");
                 }
                 Ok(Target::Usb(piece))
             }
@@ -133,13 +134,13 @@ impl Target {
         Ok(Pffs::open(self.flash())?)
     }
 
-    /// PFI なら変更を保存する（実機は書き込んだ時点で反映済み）。
+    /// Save a modified PFI image (changes on a real device are already applied).
     fn finish(self) -> Result<()> {
         if let Target::Image { path, mut pfi } = self
             && pfi.is_modified()
         {
             pfi.save(&path)
-                .with_context(|| format!("{} に保存できません", path.display()))?;
+                .with_context(|| format!("cannot save {}", path.display()))?;
         }
         Ok(())
     }
@@ -147,14 +148,14 @@ impl Target {
     fn usb(&mut self) -> Result<&mut Piece> {
         match self {
             Target::Usb(p) => Ok(p),
-            Target::Image { .. } => bail!("このコマンドは実機専用です（--image を外してください）"),
+            Target::Image { .. } => bail!("this command needs a real device (remove --image)"),
         }
     }
 }
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
-        eprintln!("エラー: {e:#}");
+        eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
@@ -168,6 +169,7 @@ fn run(cli: Cli) -> Result<()> {
             format,
         } => return mkpfi(&all_bin, &output, size, format),
         Command::Devices => return devices(),
+        Command::Run { program, no_run } => return run_program(cli.image.as_deref(), &program, no_run),
         _ => {}
     }
 
@@ -186,7 +188,7 @@ fn run(cli: Cli) -> Result<()> {
             pffs.batch(|b| {
                 for n in &names {
                     b.delete_file(n)?;
-                    println!("削除: {n}");
+                    println!("deleted: {n}");
                 }
                 Ok(())
             })?;
@@ -201,50 +203,65 @@ fn run(cli: Cli) -> Result<()> {
         Command::Check => {
             let problems = target.pffs()?.check();
             if problems.is_empty() {
-                println!("問題は見つかりませんでした");
+                println!("no problems found");
             }
             for p in &problems {
                 println!("{p}");
             }
             if problems.iter().any(|p| p.is_error()) {
-                bail!("エラーが見つかりました");
+                bail!("errors found");
             }
         }
         Command::Format { yes } => {
             if !yes {
-                bail!("全ファイルが消えます。実行するには --yes を付けてください");
+                bail!("all files will be lost; pass --yes to proceed");
             }
             let p = Pffs::format(target.flash())?;
-            println!("PFFS を初期化しました（空き {} セクタ）", p.free_sectors());
+            println!("PFFS formatted ({} sectors free)", p.free_sectors());
             print_wear(&p);
         }
         Command::Rip { output } => rip(&mut target, &output)?,
-        Command::Run { srf, no_run } => {
-            let data = std::fs::read(&srf).with_context(|| format!("{} を読めません", srf.display()))?;
-            target.usb()?.load_srf(&data, !no_run)?;
-            println!(
-                "{} を転送しました{}",
-                srf.display(),
-                if no_run { "" } else { "（実行開始）" }
-            );
-        }
         Command::Capture { output } => {
             let pixels = target.usb()?.capture_lcd()?;
             write_pgm(&output, &pixels)?;
-            println!("{} に保存しました", output.display());
+            println!("saved {}", output.display());
         }
-        Command::Mkpfi { .. } | Command::Devices => unreachable!(),
+        Command::Mkpfi { .. } | Command::Devices | Command::Run { .. } => unreachable!(),
     }
     target.finish()
 }
 
+/// Transfer a program to the device. The file is read and checked before connecting, so that a bad file
+/// is reported even when no device is attached.
+fn run_program(image: Option<&Path>, path: &Path, no_run: bool) -> Result<()> {
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let prog = Program::parse(&data).with_context(|| format!("cannot load {}", path.display()))?;
+    if image.is_some() {
+        bail!("this command needs a real device (remove --image)");
+    }
+    for seg in &prog.segments {
+        println!(
+            "  0x{:06x}-0x{:06x} ({} bytes)",
+            seg.addr,
+            seg.end() - 1,
+            seg.data.len()
+        );
+    }
+    let mut target = Target::open(None)?;
+    target.usb()?.load_program(&prog, !no_run)?;
+    println!(
+        "transferred {} ({}, {} bytes){}",
+        path.display(),
+        prog.format,
+        prog.len(),
+        if no_run { "" } else { " and started it" }
+    );
+    Ok(())
+}
+
 fn info(target: &mut Target) -> Result<()> {
     if let Target::Image { path, pfi } = target {
-        println!(
-            "{} (イメージのオフセット {})",
-            path.display(),
-            pfi.source_offset()
-        );
+        println!("{} (image offset {})", path.display(), pfi.source_offset());
     }
     let si = *target.flash().sysinfo();
     println!("{si}");
@@ -255,7 +272,7 @@ fn info(target: &mut Target) -> Result<()> {
         Ok(p) => {
             let used: u64 = p.files().iter().map(|f| f.size as u64).sum();
             println!(
-                "{} ファイル, {} バイト使用, 空き {} / {} セクタ ({} KiB)",
+                "{} files, {} bytes used, {} of {} sectors free ({} KiB)",
                 p.files().len(),
                 used,
                 p.free_sectors(),
@@ -271,7 +288,7 @@ fn info(target: &mut Target) -> Result<()> {
 fn ls(target: &mut Target) -> Result<()> {
     let mut pffs = target.pffs()?;
     let files = pffs.files();
-    println!("{:>3}  {:<12} {:>8}  タイトル", "#", "名前", "サイズ");
+    println!("{:>3}  {:<12} {:>8}  Title", "#", "Name", "Size");
     for f in &files {
         let title = if f.name.ends_with(".pex") {
             pffs.read_file_head(&f.name, SECTOR_SIZE)
@@ -285,7 +302,7 @@ fn ls(target: &mut Target) -> Result<()> {
         println!("{:>3}  {:<12} {:>8}  {title}", f.index, f.name, f.size);
     }
     println!(
-        "{} ファイル, 空き {} セクタ ({} バイト)",
+        "{} files, {} sectors ({} bytes) free",
         files.len(),
         pffs.free_sectors(),
         pffs.free_sectors() * SECTOR_SIZE
@@ -295,9 +312,9 @@ fn ls(target: &mut Target) -> Result<()> {
 
 fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: bool) -> Result<()> {
     if name.is_some() && files.len() != 1 {
-        bail!("--as はファイルを 1 つだけ指定したときに使えます");
+        bail!("--as can only be used with a single file");
     }
-    // 先に名前の検査と読み込みを済ませ、フラッシュに触る前に失敗させる。
+    // Validate names and read every file first, so that we fail before touching the flash.
     let mut jobs = Vec::new();
     for path in files {
         let host = path
@@ -307,31 +324,26 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
         let pffs_name = match &name {
             Some(n) => n.clone(),
             None if validate_name(&host).is_ok() => host.clone(),
-            None if fix_names => {
-                suggest_name(&host).with_context(|| format!("{host}: PFFS で使える名前に直せません"))?
-            }
+            None if fix_names => suggest_name(&host)
+                .with_context(|| format!("{host}: cannot turn this into a valid PFFS name"))?,
             None => {
                 let hint = suggest_name(&host)
-                    .map(|s| format!("（例: --as {s} または --fix-names）"))
+                    .map(|s| format!(" (try --as {s} or --fix-names)"))
                     .unwrap_or_default();
-                bail!("{host}: PFFS で使えない名前です{hint}");
+                bail!("{host}: not a valid PFFS file name{hint}");
             }
         };
         validate_name(&pffs_name).map_err(|e| anyhow::anyhow!("{pffs_name}: {e}"))?;
-        let data = std::fs::read(path).with_context(|| format!("{} を読めません", path.display()))?;
+        let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
         jobs.push((path, pffs_name, data));
     }
 
-    // マスターブロックの書き換えを 1 回で済ませるため、まとめて 1 つのバッチで書く。
+    // Write everything in one batch so that the master block is rewritten only once.
     let mut pffs = target.pffs()?;
     pffs.batch(|b| {
         for (path, pffs_name, data) in &jobs {
             b.write_file(pffs_name, data)?;
-            println!(
-                "書き込み: {} -> {pffs_name} ({} バイト)",
-                path.display(),
-                data.len()
-            );
+            println!("wrote: {} -> {pffs_name} ({} bytes)", path.display(), data.len());
         }
         Ok(())
     })?;
@@ -339,11 +351,11 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
     Ok(())
 }
 
-/// 実際に行った書き換えの回数を表示する（実機のフラッシュの消耗の目安）。
+/// Show how many sectors were actually rewritten (a measure of flash wear on a real device).
 fn print_wear<F: Flash>(pffs: &Pffs<F>) {
     let w = pffs.wear_stats();
     println!(
-        "セクタの書き換え: 消去 {} / 消去なしで書き込み {} / 内容が同じで省略 {}",
+        "sectors: {} erased, {} programmed without erase, {} unchanged",
         w.erased, w.programmed_only, w.unchanged
     );
 }
@@ -354,14 +366,14 @@ fn get(target: &mut Target, names: &[String], output: &Path) -> Result<()> {
     for n in names {
         let data = pffs.read_file(n)?;
         let dest = output.join(n);
-        std::fs::write(&dest, &data).with_context(|| format!("{} に書けません", dest.display()))?;
-        println!("取り出し: {n} -> {} ({} バイト)", dest.display(), data.len());
+        std::fs::write(&dest, &data).with_context(|| format!("cannot write {}", dest.display()))?;
+        println!("copied: {n} -> {} ({} bytes)", dest.display(), data.len());
     }
     Ok(())
 }
 
 fn mkpfi(all_bin: &Path, output: &Path, size: Size, format: bool) -> Result<()> {
-    let bin = std::fs::read(all_bin).with_context(|| format!("{} を読めません", all_bin.display()))?;
+    let bin = std::fs::read(all_bin).with_context(|| format!("cannot read {}", all_bin.display()))?;
     let size = match size {
         Size::K512 => FlashSize::K512,
         Size::M2 => FlashSize::M2,
@@ -369,29 +381,29 @@ fn mkpfi(all_bin: &Path, output: &Path, size: Size, format: bool) -> Result<()> 
     let mut pfi = PfiImage::from_all_bin(&bin, size)?;
     match Pffs::open(&mut pfi) {
         Ok(p) => println!(
-            "PFFS: {} ファイル, 空き {} セクタ",
+            "PFFS: {} files, {} sectors free",
             p.files().len(),
             p.free_sectors()
         ),
         Err(piece_core::Error::NotFormatted) if format => {
             let p = Pffs::format(&mut pfi)?;
-            println!("PFFS を初期化しました（空き {} セクタ）", p.free_sectors());
+            println!("PFFS formatted ({} sectors free)", p.free_sectors());
         }
         Err(piece_core::Error::NotFormatted) => {
-            println!("注意: all.bin に PFFS が含まれていません。--format を付けると初期化します");
+            println!("note: all.bin contains no PFFS; pass --format to create an empty one");
         }
         Err(e) => return Err(e.into()),
     }
     pfi.save(output)
-        .with_context(|| format!("{} に保存できません", output.display()))?;
-    println!("{} を作成しました", output.display());
+        .with_context(|| format!("cannot save {}", output.display()))?;
+    println!("created {}", output.display());
     Ok(())
 }
 
 fn devices() -> Result<()> {
     let list = piece_usb::list_devices()?;
     if list.is_empty() {
-        println!("P/ECE は接続されていません");
+        println!("no P/ECE connected");
     }
     for (i, d) in list.iter().enumerate() {
         println!("#{i}: bus {} port {:?}", d.bus_id(), d.port_chain());
@@ -403,20 +415,20 @@ fn rip(target: &mut Target, output: &Path) -> Result<()> {
     let piece = target.usb()?;
     let si: SystemInfo = *piece.sysinfo();
     si.validate()
-        .context("この実機の SYSTEMINFO からはフラッシュ容量が分かりません")?;
+        .context("cannot determine the flash size from this device's SYSTEMINFO")?;
     println!("{si}");
     let data = piece.read_flash(|done, total| {
-        eprint!("\r読み出し中 {:>4} / {} KiB", done / 1024, total / 1024);
+        eprint!("\rreading {:>4} / {} KiB", done / 1024, total / 1024);
     })?;
     eprintln!();
     let mut pfi = PfiImage::from_flash_contents(si, data)?;
     pfi.save(output)
-        .with_context(|| format!("{} に保存できません", output.display()))?;
-    println!("{} に保存しました", output.display());
+        .with_context(|| format!("cannot save {}", output.display()))?;
+    println!("saved {}", output.display());
     Ok(())
 }
 
-/// 階調 0〜3（0 が白）のドットを 8 ビットグレーの PGM で書く。
+/// Write pixels with levels 0-3 (0 is white) as an 8-bit grayscale PGM.
 fn write_pgm(path: &Path, pixels: &[u8]) -> Result<()> {
     let (w, h) = (piece_usb::LCD_WIDTH, piece_usb::LCD_HEIGHT);
     let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();

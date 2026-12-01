@@ -1,40 +1,40 @@
 use crate::{Error, FLASH_TOP, Result};
 
-/// P/ECE のハードウェア情報ブロック（P/ECE SDK `piece.h` の SYSTEMINFO、32 バイト）。
+/// Hardware information block of the P/ECE (SYSTEMINFO in `piece.h` of the P/ECE SDK, 32 bytes).
 ///
-/// 実機からはバージョン取得コマンドで、PFI ファイルからはヘッダで得られる。
+/// Obtained from a real device with the version command, or from the header of a PFI file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemInfo {
-    /// この構造体のサイズ（32）。
+    /// Size of this structure (32).
     pub size: u16,
-    /// ハードウェアバージョン（上位バイトが major、下位が minor）。
+    /// Hardware version (major in the high byte, minor in the low byte).
     pub hard_ver: u16,
-    /// BIOS（カーネル）バージョン。緊急カーネルは 24。
+    /// BIOS (kernel) version. The emergency kernel reports 24.
     pub bios_ver: u16,
-    /// BIOS の日付。YY(7):MM(4):DD(5)、YY は 2000 年からの年数。
+    /// BIOS date: YY(7):MM(4):DD(5), where YY counts years from 2000.
     pub bios_date: u16,
-    /// システムクロック (Hz)。
+    /// System clock (Hz).
     pub sys_clock: u32,
-    /// VDDE（周辺）電圧 (mV)。
+    /// VDDE (peripheral) voltage (mV).
     pub vdde_voltage: u16,
     pub resv1: u16,
-    /// SRAM の開始アドレス。
+    /// Start address of the SRAM.
     pub sram_top: u32,
-    /// SRAM の終了アドレス + 1。
+    /// End address of the SRAM + 1.
     pub sram_end: u32,
-    /// PFFS の開始アドレス（マスターブロックの位置）。
+    /// Start address of the PFFS (location of the master block).
     pub pffs_top: u32,
-    /// PFFS の終了アドレス（+1）。フラッシュ容量もここから決まる。
+    /// End address of the PFFS (+1). The flash size is derived from this.
     pub pffs_end: u32,
 }
 
 impl SystemInfo {
     pub const LEN: usize = 32;
 
-    /// 緊急カーネルが報告する BIOS バージョン。
+    /// BIOS version reported by the emergency kernel.
     pub const EMERGENCY_BIOS_VER: u16 = 24;
 
-    /// mkpfi の既定値（標準的な P/ECE）。`pffs_end` は容量に合わせて設定すること。
+    /// Defaults used by mkpfi (a standard P/ECE). Set `pffs_end` to match the flash size.
     pub const DEFAULT: SystemInfo = SystemInfo {
         size: 0x0020,
         hard_ver: 0x0100,
@@ -49,7 +49,7 @@ impl SystemInfo {
         pffs_end: 0x00c8_0000,
     };
 
-    /// リトルエンディアンの 32 バイトから読む。短い場合（旧カーネルは 24 バイト）は残りを 0 とみなす。
+    /// Read from 32 little-endian bytes. Shorter input (old kernels send 24 bytes) is padded with zeros.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         if b.len() < 24 {
             return Err(Error::Truncated {
@@ -93,24 +93,24 @@ impl SystemInfo {
         b
     }
 
-    /// PFFS の範囲がフラッシュ上でセクタ境界に揃っているかなどを検査する。
+    /// Check that the PFFS range is sane and sector-aligned within the flash.
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(Error::BadSystemInfo(m.to_string()));
         if self.pffs_top < FLASH_TOP || self.pffs_end <= self.pffs_top {
-            return bad("PFFS の範囲が不正です");
+            return bad("invalid PFFS range");
         }
         if (self.pffs_top - FLASH_TOP) % crate::SECTOR_SIZE as u32 != 0
             || (self.pffs_end - FLASH_TOP) % crate::SECTOR_SIZE as u32 != 0
         {
-            return bad("PFFS の範囲がセクタ境界に揃っていません");
+            return bad("PFFS range is not sector-aligned");
         }
         if self.flash_size() > 16 << 20 {
-            return bad("フラッシュ容量が大きすぎます");
+            return bad("flash size is too large");
         }
         Ok(())
     }
 
-    /// フラッシュ容量（`pffs_end - FLASH_TOP` を 2 のべき乗に切り上げたもの）。
+    /// Flash size (`pffs_end - FLASH_TOP` rounded up to a power of two).
     pub fn flash_size(&self) -> usize {
         (self.pffs_end.saturating_sub(FLASH_TOP) as usize).next_power_of_two()
     }
@@ -119,7 +119,7 @@ impl SystemInfo {
         self.bios_ver == Self::EMERGENCY_BIOS_VER
     }
 
-    /// BIOS の日付を (年, 月, 日) に分解する。
+    /// Split the BIOS date into (year, month, day).
     pub fn bios_date_ymd(&self) -> (u16, u8, u8) {
         let d = self.bios_date;
         (2000 + (d >> 9), ((d >> 5) & 0x0f) as u8, (d & 0x1f) as u8)

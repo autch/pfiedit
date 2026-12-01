@@ -1,64 +1,67 @@
 use crate::pffs::NameError;
 
-/// piece-core の操作で起きるエラー。
+/// Errors returned by piece-core operations.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("I/O エラー: {0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("PFI ファイルではありません（シグネチャが一致しません）")]
+    #[error("not a PFI file (signature mismatch)")]
     NotPfi,
 
-    #[error("データが短すぎます（{what}: {len} バイト）")]
+    #[error("data too short ({what}: {len} bytes)")]
     Truncated { what: &'static str, len: usize },
 
-    #[error("SYSTEMINFO の値が不正です: {0}")]
+    #[error("invalid SYSTEMINFO: {0}")]
     BadSystemInfo(String),
 
-    #[error("all.bin ではありません（\"Piece Kernel Program\" が見つかりません）")]
+    #[error("not an all.bin kernel image (\"Piece Kernel Program\" not found)")]
     NotAllBin,
 
-    #[error("all.bin がフラッシュ容量を超えています（{size} バイト）")]
+    #[error("all.bin does not fit in the flash ({size} bytes)")]
     AllBinTooLarge { size: usize },
 
-    #[error("PFFS が初期化されていません（マスターブロックの署名がありません）")]
+    #[error("PFFS is not formatted (master block signature not found)")]
     NotFormatted,
 
-    #[error("不正なファイル名 \"{name}\": {reason}")]
+    #[error("invalid file name \"{name}\": {reason}")]
     BadName { name: String, reason: NameError },
 
-    #[error("ファイルが見つかりません: {0}")]
+    #[error("file not found: {0}")]
     FileNotFound(String),
 
-    #[error("同名のファイルが既にあります: {0}")]
+    #[error("a file with the same name already exists: {0}")]
     FileExists(String),
 
-    #[error("ディレクトリエントリが足りません（最大 {0} 個）")]
+    #[error("directory is full (at most {0} entries)")]
     DirectoryFull(usize),
 
-    #[error("空き容量が足りません（必要 {needed} セクタ、空き {free} セクタ）")]
+    #[error("not enough free space ({needed} sectors needed, {free} free)")]
     NoSpace { needed: usize, free: usize },
 
-    #[error("FAT チェーンが壊れています（{name}: {detail}）")]
+    #[error("broken FAT chain ({name}: {detail})")]
     BrokenChain { name: String, detail: String },
 
-    #[error("アドレス 0x{addr:06x}（長さ {len}）はフラッシュの範囲外です")]
+    #[error("address 0x{addr:06x} (length {len}) is outside the flash")]
     OutOfRange { addr: u32, len: usize },
 
-    #[error("アドレス 0x{0:06x} はセクタ境界ではありません")]
+    #[error("address 0x{0:06x} is not sector-aligned")]
     Unaligned(u32),
 
-    #[error("セクタに書き込むデータが大きすぎます（{0} バイト）")]
+    #[error("data does not fit in one sector ({0} bytes)")]
     SectorOverflow(usize),
 
-    #[error("PFFS 領域の外へは書き込めません（0x{0:06x}）")]
+    #[error("refusing to write outside the PFFS area (0x{0:06x})")]
     OutsidePffs(u32),
 
-    #[error("SRF ファイルが不正です: {0}")]
+    #[error("invalid SRF file: {0}")]
     BadSrf(String),
 
-    #[error("デバイスエラー: {0}")]
-    Device(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("invalid program file: {0}")]
+    BadProgram(String),
+
+    #[error(transparent)]
+    Device(Box<dyn std::error::Error + Send + Sync>),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

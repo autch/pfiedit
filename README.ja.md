@@ -1,0 +1,85 @@
+# pfiedit
+
+[English](README.md)
+
+pfiedit は、Aquaplus の携帯機 P/ECE のフラッシュファイルシステム (PFFS) を、USB で接続した実機と
+エミュレータ用の PFI フラッシュイメージの両方で、同じ操作で扱うためのツールです。
+P/ECE SDK 付属の WinISD のオープンソースな代替を目指しています。
+
+現在はライブラリとコマンドライン版のみで、GUI はこれからです。
+
+## 構成
+
+| クレート | 内容 |
+|---|---|
+| `crates/piece-core` | PFI イメージ、PFFS、SYSTEMINFO、`.pex` のタイトルとアイコン、`.srf` と ELF の読み込み。OS や USB に依存しない |
+| `crates/piece-usb` | 実機との USB 通信（`pieceif.dll` と同じプロトコル）。[nusb](https://docs.rs/nusb) を使うので C ライブラリ不要 |
+| `crates/pfiedit-cli` | コマンドライン版 `pfiedit` |
+
+PFFS は `Flash` トレイト（読み出し、4 KiB セクタの消去、書き込み）の上に実装してあり、
+PFI イメージ (`PfiImage`) と実機 (`Piece`) のどちらでも同じコードで動きます。
+実機ではカーネルのフラッシュ消去・書き込みコマンドを使い、一連の変更の前後で実行中のアプリを停止・再開します。
+USB 経由で書き換えるのは PFFS 領域だけで、カーネル領域と先頭 2 セクタ（緊急カーネル）には一切書き込みません。
+
+### フラッシュの摩耗への配慮
+
+P/ECE のフラッシュ（SST39VF400A / SST39VF160）の書き換え耐性は、セクタあたり約 10 万回（typical）です。
+pfiedit は不要な消去をできるだけ避けます。
+
+- セクタは書く前に読んで比較し、内容が同じなら書き換えません。消去済みのセクタは消去せずに書き込みます。
+  ファイルの最後のセクタでは、サイズより後ろの内容を問いません。
+- マスターブロックは位置が固定で、変更のたびに消去されます。`Pffs::batch` で複数の操作をまとめると、
+  マスターブロックは最後に 1 回だけ書かれます（CLI の `put` と `rm` は指定したファイルを 1 回にまとめます）。
+  何も変わらない操作（同じファイルの再書き込み、空の PFFS の初期化など）では何も書きません。
+- 同じセクタ数での上書きは、既定では変わったセクタだけをその場で書き換えます（`OverwritePolicy::InPlace`）。
+  途中で中断されても元のファイルを残したい場合は `OverwritePolicy::CopyOnWrite` を選べます。
+  その代わり、ファイルの全セクタを書き換えます。
+- CLI は操作のたびに、消去・書き込みしたセクタ数を表示します。
+
+## 使い方
+
+```sh
+cargo build --release
+pfiedit -i piece.pfi ls                 # PFI の中身を一覧（.pex はタイトルも表示）
+pfiedit -i piece.pfi put game.pex       # 書き込み（同名のファイルは置き換え）
+pfiedit -i piece.pfi get game.sav -o .  # PC へ取り出し
+pfiedit -i piece.pfi rm game.sav
+pfiedit -i piece.pfi check              # 整合性の検査
+pfiedit mkpfi all.bin piece.pfi --size 2m
+pfiedit ls                              # -i を省略すると USB で接続した実機が対象
+pfiedit rip piece.pfi                   # 実機のフラッシュを PFI に吸い出す
+pfiedit run hello.elf                   # プログラム（.srf または ELF）を転送して実行
+pfiedit capture screen.pgm              # 画面キャプチャ
+```
+
+エミュレータ（`piece-emu-system`）は実行中にフラッシュへの変更を PFI ファイルへ書き戻すので、
+エミュレータで開いている PFI イメージは編集しないでください。
+
+## USB の準備
+
+- **Windows**: [Zadig](https://zadig.akeo.ie/) で `PIECE PME-001` に WinUSB ドライバを入れます
+  （[pieceif-libusb](https://github.com/autch/pieceif-libusb) と同じ手順です）。
+- **Linux**: `dist/linux/60-piece.rules` を `/etc/udev/rules.d/` にコピーします。
+- **macOS**: 追加の設定は不要の見込みです（未確認）。
+
+## テスト
+
+```sh
+cargo test
+```
+
+実際の PFI イメージや C 版ツールとの相互検証は、環境変数で有効になります。
+
+| 変数 | 内容 |
+|---|---|
+| `PFIEDIT_TEST_IMAGES` | `.pfi` を含むディレクトリ。全ファイルを読み出し、PFFS を検査する |
+| `PFIEDIT_PFAR` | piece-emu の `pfar` のパス。pfiedit で書いたファイルを pfar で読めること、その逆を確かめる |
+| `PFIEDIT_TEST_SRF` | `:` 区切りの `.srf`。解析できることを確かめる |
+| `PFIEDIT_TEST_ELF` | `:` 区切りの ELF 実行ファイル。解析できることを確かめる |
+| `PFIEDIT_ELF2SRF` | piece-toolchain-llvm の `elf2srf.py` のパス。`PFIEDIT_TEST_ELF` の各 ELF を `.srf` に変換し、両者が同じアドレスに同じバイト列を置くことを確かめる |
+
+## ライセンス
+
+[The Unlicense](https://unlicense.org/)（パブリックドメイン）。
+PFFS・USB プロトコル・`.srf` の扱いは、P/ECE SDK の `sysdev/pcekn/file.c`、`tools/isd/pieceif.c`、
+`tools/isd/isdsub.c` を参考に新たに書いたものです。

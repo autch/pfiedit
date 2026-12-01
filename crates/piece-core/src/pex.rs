@@ -1,8 +1,8 @@
-//! .pex（P/ECE 実行ファイル）のヘッダ・タイトル・アイコンの読み取り。
+//! Reading the header, title and icon of a .pex (P/ECE executable).
 //!
-//! ヘッダは P/ECE SDK `piece.h` の `pffsFileHEADER`（24 バイト、リトルエンディアン）。
-//! タイトルは `ofs_name` からの NUL 終端 Shift_JIS 文字列、アイコンは `ofs_icon` からの
-//! 32×32 ドット・1 ドット 2 ビット（1 バイトに 4 ドット、上位ビットが左）の 256 バイト。
+//! The header is `pffsFileHEADER` from `piece.h` of the P/ECE SDK (24 bytes, little-endian).
+//! The title is a NUL-terminated Shift_JIS string at `ofs_name`; the icon is 256 bytes at `ofs_icon`:
+//! 32x32 dots, 2 bits per dot (4 dots per byte, the most significant bits are the leftmost dot).
 
 use crate::{Error, Result};
 
@@ -11,11 +11,11 @@ pub const ICON_SIZE: usize = 32;
 const ICON_BYTES: usize = ICON_SIZE * ICON_SIZE / 4;
 const MAX_TITLE: usize = 256;
 
-/// ppack が付けるマーク。カーネル更新プログラム (ku) もこれを確認する。
+/// Mark written by ppack. The kernel updater (ku) checks it as well.
 pub const PEX_MARK: u8 = b'X';
-/// 圧縮なしの実行形式。
+/// Uncompressed executable.
 pub const TYPE_EXE: u8 = 0x01;
-/// zlib 圧縮ありの実行形式。
+/// zlib-compressed executable.
 pub const TYPE_EXE_COMPRESSED: u8 = 0x02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl PexHeader {
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         if b.len() < HEADER_LEN {
             return Err(Error::Truncated {
-                what: "pex ヘッダ",
+                what: "pex header",
                 len: b.len(),
             });
         }
@@ -55,7 +55,7 @@ impl PexHeader {
     }
 }
 
-/// 32×32 のアイコン。各ドットは 0（白）〜 3（黒）の 4 階調。
+/// A 32x32 icon. Each dot has one of 4 levels, from 0 (white) to 3 (black).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Icon {
     pixels: Vec<u8>,
@@ -71,23 +71,23 @@ impl Icon {
         Some(Icon { pixels })
     }
 
-    /// (x, y) のドットの階調（0〜3）。
+    /// Level (0-3) of the dot at (x, y).
     pub fn pixel(&self, x: usize, y: usize) -> u8 {
         self.pixels[y * ICON_SIZE + x]
     }
 
-    /// 行優先の階調値 1024 個。
+    /// 1024 levels in row-major order.
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 
-    /// 8 ビットのグレースケール（255 が白）に変換する。
+    /// Convert to 8-bit grayscale (255 is white).
     pub fn to_gray8(&self) -> Vec<u8> {
         self.pixels.iter().map(|&p| 255 - p * 85).collect()
     }
 }
 
-/// .pex から読み取った表示用の情報。
+/// Information read from a .pex for display.
 #[derive(Debug, Clone)]
 pub struct PexInfo {
     pub header: PexHeader,
@@ -96,7 +96,7 @@ pub struct PexInfo {
 }
 
 impl PexInfo {
-    /// ファイルの先頭部分（通常は先頭 1 セクタで足りる）から読み取る。
+    /// Parse the beginning of the file (the first sector is normally enough).
     pub fn parse(b: &[u8]) -> Result<Self> {
         let header = PexHeader::from_bytes(b)?;
         let title = (header.ofs_name != 0)

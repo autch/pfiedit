@@ -1,8 +1,8 @@
-//! 実際の PFI イメージを使った検証。
+//! Checks using real PFI images.
 //!
-//! 環境変数 `PFIEDIT_TEST_IMAGES` に .pfi を含むディレクトリ（サブディレクトリも探す）を指定すると実行される。
-//! `PFIEDIT_PFAR` に piece-emu の `pfar` のパスを指定すると、C 実装との相互検証も行う。
-//! どちらも未設定ならテストは何もせずに成功する。
+//! Runs when `PFIEDIT_TEST_IMAGES` points to a directory containing .pfi files (subdirectories are searched too).
+//! If `PFIEDIT_PFAR` points to `pfar` from piece-emu, the results are cross-checked with the C implementation.
+//! Without these variables the tests do nothing and pass.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,7 +11,7 @@ use piece_core::{Flash, MasterBlock, Pffs, PfiImage, SECTOR_SIZE};
 
 fn images() -> Vec<PathBuf> {
     let Some(dir) = std::env::var_os("PFIEDIT_TEST_IMAGES") else {
-        eprintln!("PFIEDIT_TEST_IMAGES が未設定のためスキップ");
+        eprintln!("PFIEDIT_TEST_IMAGES is not set; skipping");
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -76,7 +76,7 @@ fn reserialize_preserves_flash() {
     }
 }
 
-/// 初期化したマスターブロックの「マーク」部分が、実イメージと同じになること。
+/// The "mark" part of a freshly formatted master block must match the real images.
 #[test]
 fn format_mark_matches_real_images() {
     for path in images() {
@@ -94,11 +94,11 @@ fn pfar() -> Option<PathBuf> {
     std::env::var_os("PFIEDIT_PFAR").map(PathBuf::from)
 }
 
-/// こちらで書いたファイルを C の pfar で取り出せること、その逆もできること。
+/// Files written by pfiedit must be extractable with the C pfar, and vice versa.
 #[test]
 fn interoperates_with_c_pfar() {
     let Some(pfar) = pfar() else {
-        eprintln!("PFIEDIT_PFAR が未設定のためスキップ");
+        eprintln!("PFIEDIT_PFAR is not set; skipping");
         return;
     };
     let Some(src) = images().into_iter().next() else {
@@ -107,7 +107,7 @@ fn interoperates_with_c_pfar() {
     let dir = tmpdir("pfar_interop");
     let work = dir.join("work.pfi");
 
-    // こちらで書き込む（既存ファイルの上書きと新規の両方）
+    // write with pfiedit (both overwriting an existing file and creating a new one)
     let payload: Vec<u8> = (0..12345u32).map(|i| (i * 7) as u8).collect();
     let mut pffs = Pffs::open(PfiImage::load(&src).unwrap()).unwrap();
     let existing = pffs.files()[0].name.clone();
@@ -128,7 +128,7 @@ fn interoperates_with_c_pfar() {
     assert_eq!(std::fs::read(dir.join("ours.bin")).unwrap(), payload);
     assert_eq!(std::fs::read(dir.join(&existing)).unwrap(), b"overwritten");
 
-    // pfar で追加したものをこちらで読む
+    // read what pfar added
     let theirs: Vec<u8> = (0..9000u32).map(|i| (i ^ 0x5a) as u8).collect();
     std::fs::write(dir.join("theirs.dat"), &theirs).unwrap();
     run(&["work.pfi", "-a", "theirs.dat"]);
@@ -137,16 +137,16 @@ fn interoperates_with_c_pfar() {
     assert_eq!(pffs.read_file("ours.bin").unwrap(), payload);
     assert!(!pffs.check().iter().any(|p| p.is_error()), "{:?}", pffs.check());
 
-    // 空き容量の表示が一致すること
+    // the free space reported by pfar must match
     let listing = run(&["work.pfi", "-l"]);
     let expect = format!("{} sectors", pffs.free_sectors());
     assert!(
         listing.contains(&expect),
-        "pfar の出力に {expect:?} がありません:\n{listing}"
+        "pfar output does not contain {expect:?}:\n{listing}"
     );
 }
 
-/// `PFIEDIT_TEST_SRF` に ':' 区切りで .srf を指定すると、解析できることを確かめる。
+/// Check that the .srf files listed in `PFIEDIT_TEST_SRF` (separated by ':') can be parsed.
 #[test]
 fn parse_real_srf() {
     let Some(list) = std::env::var_os("PFIEDIT_TEST_SRF") else {
@@ -164,5 +164,63 @@ fn parse_real_srf() {
                 s.addr + s.data.len() as u32 - 1
             );
         }
+    }
+}
+
+/// Flatten segments into (address, byte) pairs for comparison.
+fn flatten(p: &piece_core::program::Program) -> std::collections::BTreeMap<u32, u8> {
+    let mut m = std::collections::BTreeMap::new();
+    for s in &p.segments {
+        for (i, &b) in s.data.iter().enumerate() {
+            m.insert(s.addr + i as u32, b);
+        }
+    }
+    m
+}
+
+/// Check that the ELF executables listed in `PFIEDIT_TEST_ELF` (separated by ':') can be parsed.
+/// If `PFIEDIT_ELF2SRF` points to elf2srf.py from piece-toolchain-llvm, each ELF is also converted to an
+/// .srf and both must place the same bytes at the same addresses.
+#[test]
+fn parse_real_elf() {
+    use piece_core::program::{Program, ProgramFormat};
+    let Some(list) = std::env::var_os("PFIEDIT_TEST_ELF") else {
+        return;
+    };
+    let elf2srf = std::env::var_os("PFIEDIT_ELF2SRF");
+    let dir = tmpdir("elf2srf");
+    for path in std::env::split_paths(&list) {
+        let elf = Program::parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(elf.format, ProgramFormat::Elf);
+        let (start, end) = elf.range();
+        eprintln!(
+            "{}: {} segments, 0x{start:06x}-0x{:06x}, {} bytes",
+            path.display(),
+            elf.segments.len(),
+            end - 1,
+            elf.len()
+        );
+        let Some(elf2srf) = &elf2srf else { continue };
+        let srf_path = dir.join(path.file_name().unwrap()).with_extension("srf");
+        let out = Command::new("python3")
+            .arg("-I")
+            .arg(elf2srf)
+            .arg(&path)
+            .arg("-o")
+            .arg(&srf_path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "elf2srf: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let srf = Program::parse(&std::fs::read(&srf_path).unwrap()).unwrap();
+        assert_eq!(srf.format, ProgramFormat::Srf);
+        assert!(
+            flatten(&elf) == flatten(&srf),
+            "{}: ELF and SRF images differ",
+            path.display()
+        );
     }
 }

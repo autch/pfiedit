@@ -1,18 +1,18 @@
-//! 実機の P/ECE と USB で通信する（pieceif.dll と同じプロトコル）。
+//! USB communication with a real P/ECE (the same protocol as pieceif.dll).
 //!
-//! nusb を使うので、C ライブラリや DLL は不要。各 OS での前提:
-//! - Windows: Zadig などで P/ECE (VID 0e19 / PID 1000) に WinUSB ドライバを入れておく
-//! - Linux: udev ルールで `/dev/bus/usb/...` への書き込み権限を与える
-//! - macOS: 追加の設定は不要
+//! Uses nusb, so no C library or DLL is needed. Requirements per OS:
+//! - Windows: install the WinUSB driver for the P/ECE (VID 0e19 / PID 1000), e.g. with Zadig
+//! - Linux: grant write access to `/dev/bus/usb/...` with a udev rule
+//! - macOS: no setup needed
 //!
-//! プロトコルは 1 バイトのコマンド番号に引数（リトルエンディアン）が続く形で、
-//! エンドポイント 0x02 へ送り、応答があるものは 0x82 から受け取る。
+//! Each command is a 1-byte command number followed by little-endian arguments, sent to
+//! endpoint 0x02; commands with a response return it on endpoint 0x82.
 
 use std::time::Duration;
 
 use nusb::MaybeFuture;
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
-use piece_core::srf::parse_srf;
+use piece_core::program::Program;
 use piece_core::{FLASH_TOP, Flash, SECTOR_SIZE, SystemInfo};
 
 pub const VENDOR_ID: u16 = 0x0e19;
@@ -21,13 +21,13 @@ pub const PRODUCT_ID: u16 = 0x1000;
 const EP_OUT: u8 = 0x02;
 const EP_IN: u8 = 0x82;
 
-/// 1 回のコマンドで転送する最大量（isd の TBUFSIZ と同じ 32KiB）。
+/// Maximum amount transferred by one command (32 KiB, the same as TBUFSIZ in isd).
 const MAX_CHUNK: usize = 32 * 1024;
 
-/// フラッシュ書き込み時にデータを置く SRAM 上の作業領域（isd と同じ）。
+/// Work area in SRAM where data is placed before programming the flash (the same as isd).
 const FLASH_STAGING: u32 = 0x0013_0000;
 
-/// コマンド番号。
+/// Command numbers.
 mod cmd {
     pub const VERSION: u8 = 0;
     pub const EXEC: u8 = 1;
@@ -43,7 +43,7 @@ mod cmd {
     pub const HEAP_ADDR: u8 = 18;
 }
 
-/// 各機能が必要とする BIOS バージョン（pieceif.c / isdsub.c より）。
+/// BIOS versions required by each feature (from pieceif.c / isdsub.c).
 mod need {
     pub const FLASH: u16 = 31;
     pub const PFFS: u16 = 44;
@@ -53,40 +53,51 @@ mod need {
     pub const NO_WAIT: u16 = 0x107;
 }
 
-/// LCD の画面バッファの大きさ（128×88、1 バイト 1 ドット）。
+/// Size of the LCD frame buffer (128x88, one byte per dot).
 pub const LCD_WIDTH: usize = 128;
 pub const LCD_HEIGHT: usize = 88;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("P/ECE が見つかりません（USB に接続されているか確認してください）")]
+    #[error("no P/ECE found (check that it is connected via USB)")]
     NotFound,
 
-    #[error("P/ECE を開けません: {0}{hint}", hint = permission_hint())]
+    #[error("cannot open the P/ECE{hint}", hint = permission_hint())]
     Open(#[source] nusb::Error),
 
-    #[error("USB エラー: {0}")]
+    #[error(transparent)]
     Usb(#[from] nusb::Error),
 
-    #[error("USB 転送エラー: {0}")]
+    #[error("USB transfer failed")]
     Transfer(#[from] TransferError),
 
-    #[error("応答が短すぎます（{expected} バイト中 {got} バイト）")]
+    #[error("response too short ({got} of {expected} bytes)")]
     ShortResponse { expected: usize, got: usize },
 
-    #[error("この機能には BIOS {} 以上が必要です（接続中: {}）", SystemInfo::version_string(*.need), SystemInfo::version_string(*.have))]
+    #[error("this operation requires BIOS {} or later (connected: {})", SystemInfo::version_string(*.need), SystemInfo::version_string(*.have))]
     UnsupportedVersion { need: u16, have: u16 },
 
-    #[error("アプリの{0}を確認できませんでした（タイムアウト）")]
+    #[error("timed out waiting for the application to {0}")]
     AppControlTimeout(&'static str),
 
-    #[error("フラッシュの{op}に失敗しました（0x{addr:06x}、コード {code}）")]
+    #[error("flash {op} failed at 0x{addr:06x} (code {code})")]
     FlashFailed { op: &'static str, addr: u32, code: i16 },
 
-    #[error("PFFS 領域の外 (0x{0:06x}) へは USB 経由で書き込めません")]
+    #[error("refusing to write outside the PFFS area over USB (0x{0:06x})")]
     OutsidePffs(u32),
 
-    #[error("画面バッファの取得がタイムアウトしました")]
+    #[error(
+        "segment at 0x{addr:06x} ({len} bytes) is outside the SRAM (0x{sram_top:06x}-0x{:06x})",
+        sram_end.wrapping_sub(1)
+    )]
+    OutsideSram {
+        addr: u32,
+        len: usize,
+        sram_top: u32,
+        sram_end: u32,
+    },
+
+    #[error("timed out waiting for the LCD frame buffer")]
     LcdTimeout,
 
     #[error(transparent)]
@@ -95,9 +106,9 @@ pub enum Error {
 
 fn permission_hint() -> &'static str {
     if cfg!(target_os = "linux") {
-        "\n（権限がない場合は udev ルールで VID 0e19 / PID 1000 への書き込みを許可してください）"
+        " (if access is denied, install a udev rule for VID 0e19 / PID 1000)"
     } else if cfg!(windows) {
-        "\n（Zadig で P/ECE に WinUSB ドライバを入れてあるか確認してください）"
+        " (make sure the WinUSB driver is installed for it, e.g. with Zadig)"
     } else {
         ""
     }
@@ -114,7 +125,7 @@ impl From<Error> for piece_core::Error {
     }
 }
 
-/// 接続されている P/ECE を列挙する。
+/// List connected P/ECE devices.
 pub fn list_devices() -> Result<Vec<nusb::DeviceInfo>> {
     Ok(nusb::list_devices()
         .wait()?
@@ -122,18 +133,18 @@ pub fn list_devices() -> Result<Vec<nusb::DeviceInfo>> {
         .collect())
 }
 
-/// 接続した P/ECE。
+/// A connected P/ECE.
 pub struct Piece {
     device: nusb::Device,
     ep_out: nusb::Endpoint<Bulk, Out>,
     ep_in: nusb::Endpoint<Bulk, In>,
     sysinfo: SystemInfo,
-    /// アプリ停止中か（begin_update/end_update の入れ子に備える）
+    /// Nesting depth of begin_update/end_update (the application is stopped while it is non-zero)
     stop_depth: u32,
 }
 
 impl Piece {
-    /// 最初に見つかった P/ECE を開く。
+    /// Open the first P/ECE found.
     pub fn open_first() -> Result<Self> {
         let info = list_devices()?.into_iter().next().ok_or(Error::NotFound)?;
         Self::open(&info)
@@ -166,7 +177,7 @@ impl Piece {
         self.sysinfo.bios_ver
     }
 
-    /// 緊急カーネル（先頭 2 セクタ）で動いているか。この状態では PFFS は扱えない。
+    /// Whether the device runs the emergency kernel (in the first two sectors). The PFFS is not available then.
     pub fn is_emergency_kernel(&self) -> bool {
         self.sysinfo.is_emergency_kernel()
     }
@@ -180,7 +191,7 @@ impl Piece {
     }
 
     fn timeout_for(len: usize) -> Duration {
-        // 既定は pieceif と同じ 500ms。大きな転送はその分だけ延ばす。
+        // The default is 500 ms, as in pieceif. Large transfers get proportionally more time.
         Duration::from_millis(500 + (len / 1024) as u64 * 10)
     }
 
@@ -192,8 +203,8 @@ impl Piece {
         Ok(())
     }
 
-    /// 最大 `len` バイトを受け取る。IN 転送は最大パケット長の倍数で要求する必要があるので切り上げ、
-    /// 短いパケットで終わったところまでを返す。
+    /// Receive up to `len` bytes. IN transfers must request a multiple of the maximum packet size, so the
+    /// length is rounded up and the data up to the terminating short packet is returned.
     fn recv(&mut self, len: usize) -> Result<Vec<u8>> {
         let mps = self.ep_in.max_packet_size().max(1);
         let req = len.div_ceil(mps).max(1) * mps;
@@ -232,7 +243,7 @@ impl Piece {
         Ok(v)
     }
 
-    /// バージョン情報（SYSTEMINFO）を取得し直す。
+    /// Fetch the version information (SYSTEMINFO) again.
     pub fn refresh_version(&mut self) -> Result<&SystemInfo> {
         let mut first = Vec::new();
         for attempt in 0..3 {
@@ -260,7 +271,7 @@ impl Piece {
         Ok(&self.sysinfo)
     }
 
-    /// 実機のメモリ（SRAM・フラッシュなど）を読む。
+    /// Read memory of the device (SRAM, flash, ...).
     pub fn read_mem(&mut self, addr: u32, buf: &mut [u8]) -> Result<()> {
         let mut a = addr;
         for chunk in buf.chunks_mut(MAX_CHUNK) {
@@ -275,7 +286,7 @@ impl Piece {
         Ok(())
     }
 
-    /// 実機のメモリ（SRAM）へ書く。フラッシュへは書けない。
+    /// Write memory of the device (SRAM). The flash cannot be written this way.
     pub fn write_mem(&mut self, addr: u32, data: &[u8]) -> Result<()> {
         let mut a = addr;
         for chunk in data.chunks(MAX_CHUNK) {
@@ -289,7 +300,7 @@ impl Piece {
         Ok(())
     }
 
-    /// `addr` から実行する。
+    /// Start execution at `addr`.
     pub fn exec(&mut self, addr: u32) -> Result<()> {
         let mut c = [0u8; 5];
         c[0] = cmd::EXEC;
@@ -321,14 +332,14 @@ impl Piece {
         Err(Error::AppControlTimeout(what))
     }
 
-    /// 実行中のアプリを停止する。
+    /// Stop the running application.
     pub fn app_stop(&mut self) -> Result<()> {
-        self.app_ctrl(3, 0, "停止")
+        self.app_ctrl(3, 0, "stop")
     }
 
-    /// アプリを（再）開始する。
+    /// (Re)start the application.
     pub fn app_start(&mut self) -> Result<()> {
-        self.app_ctrl(1, 2, "開始")
+        self.app_ctrl(1, 2, "start")
     }
 
     pub fn app_pause(&mut self, pause: bool) -> Result<()> {
@@ -336,7 +347,7 @@ impl Piece {
         self.cmd_w(&[cmd::APP_PAUSE, pause as u8], &[])
     }
 
-    /// フラッシュの 1 セクタを消去する（カーネルが内蔵 RAM に転送したルーチンで実行される）。
+    /// Erase one flash sector (performed by a routine the kernel copies into internal RAM).
     fn flash_erase(&mut self, addr: u32) -> Result<()> {
         self.require(need::FLASH)?;
         let mut c = [0u8; 5];
@@ -346,7 +357,7 @@ impl Piece {
         let code = i16::from_le_bytes([v[0], v[1]]);
         if code != 0 {
             return Err(Error::FlashFailed {
-                op: "消去",
+                op: "erase",
                 addr,
                 code,
             });
@@ -354,7 +365,7 @@ impl Piece {
         Ok(())
     }
 
-    /// SRAM の `src` から `len` バイトをフラッシュの `dst` へ書く。
+    /// Program `len` bytes from `src` in SRAM into the flash at `dst`.
     fn flash_write(&mut self, dst: u32, src: u32, len: u32) -> Result<()> {
         self.require(need::FLASH)?;
         let mut c = [0u8; 13];
@@ -366,7 +377,7 @@ impl Piece {
         let code = i16::from_le_bytes([v[0], v[1]]);
         if code != 0 {
             return Err(Error::FlashFailed {
-                op: "書き込み",
+                op: "write",
                 addr: dst,
                 code,
             });
@@ -374,7 +385,7 @@ impl Piece {
         Ok(())
     }
 
-    /// 実機の時計を合わせる。
+    /// Set the device's clock.
     pub fn set_rtc(&mut self, year: u16, mon: u8, day: u8, hour: u8, min: u8, sec: u8) -> Result<()> {
         self.require(need::RTC)?;
         let mut c = [0u8; 10];
@@ -384,14 +395,14 @@ impl Piece {
         self.cmd_w(&c, &[])
     }
 
-    /// ヒープ管理領域の先頭アドレス。
+    /// Start address of the heap management area.
     pub fn heap_addr(&mut self) -> Result<u32> {
         self.require(need::HEAP)?;
         let v = self.cmd_r_exact(&[cmd::HEAP_ADDR], 4)?;
         Ok(u32::from_le_bytes(v[..4].try_into().unwrap()))
     }
 
-    /// 画面をキャプチャする。戻り値は 128×88 の各ドットの階調（0〜3）。
+    /// Capture the screen. Returns the level (0-3) of each of the 128x88 dots.
     pub fn capture_lcd(&mut self) -> Result<Vec<u8>> {
         self.app_pause(true)?;
         let r = (|| {
@@ -413,14 +424,31 @@ impl Piece {
         Ok(v)
     }
 
-    /// .srf を転送する。`run` なら転送後にアプリとして開始する（isd の `ismWriteSrfFile`）。
-    pub fn load_srf(&mut self, srf: &[u8], run: bool) -> Result<()> {
-        let sections = parse_srf(srf)?;
+    /// Transfer a program (.srf or ELF) into SRAM. If `run` is set, start it as the application afterwards
+    /// (like `ismWriteSrfFile` in isd).
+    ///
+    /// Every segment must lie within the SRAM reported by the device; writing elsewhere (internal RAM used
+    /// by the kernel, I/O registers, ...) could crash it, so such programs are rejected before anything is
+    /// sent.
+    pub fn load_program(&mut self, program: &Program, run: bool) -> Result<()> {
+        let si = self.sysinfo;
+        if si.sram_end > si.sram_top {
+            for seg in &program.segments {
+                if seg.addr < si.sram_top || seg.end() > si.sram_end as u64 {
+                    return Err(Error::OutsideSram {
+                        addr: seg.addr,
+                        len: seg.data.len(),
+                        sram_top: si.sram_top,
+                        sram_end: si.sram_end,
+                    });
+                }
+            }
+        }
         if !self.is_emergency_kernel() {
             self.app_stop()?;
         }
-        for s in &sections {
-            self.write_mem(s.addr, &s.data)?;
+        for seg in &program.segments {
+            self.write_mem(seg.addr, &seg.data)?;
         }
         if run {
             self.app_start()?;
@@ -437,7 +465,7 @@ impl Piece {
         Ok(())
     }
 
-    /// フラッシュ全体を読み出す（PFI の吸い出し用）。`progress` には読み終えたバイト数と全体が渡る。
+    /// Read the whole flash (to dump it into a PFI). `progress` receives the bytes read so far and the total.
     pub fn read_flash(&mut self, mut progress: impl FnMut(usize, usize)) -> Result<Vec<u8>> {
         let size = self.sysinfo.flash_size();
         let mut data = vec![0xff; size];
@@ -458,8 +486,8 @@ impl Flash for Piece {
         Ok(self.read_mem(addr, buf)?)
     }
 
-    /// PFFS 領域のセクタだけを消去できる。カーネル領域はカーネル自身が実行中のため、
-    /// このコマンドでは書き換えない（カーネル更新は ku を使う別の手順で行う）。
+    /// Only sectors in the PFFS area can be erased. The kernel area is not rewritten with these commands
+    /// because the kernel runs from it (kernel updates use a separate procedure with ku).
     fn erase_sector(&mut self, addr: u32) -> piece_core::Result<()> {
         self.check_pffs_range(addr, SECTOR_SIZE)?;
         if (addr - FLASH_TOP) as usize % SECTOR_SIZE != 0 {
@@ -469,7 +497,7 @@ impl Flash for Piece {
         Ok(self.flash_erase(addr)?)
     }
 
-    /// データを SRAM の作業領域へ送ってから、カーネルにフラッシュへ書き込ませる。
+    /// Send the data to the SRAM work area, then let the kernel program it into the flash.
     fn program(&mut self, addr: u32, data: &[u8]) -> piece_core::Result<()> {
         if data.is_empty() {
             return Ok(());

@@ -1,31 +1,25 @@
-//! SRF33 オブジェクト（.srf）から、メモリへ転送すべきセクションを取り出す。
+//! Extract the sections to load into memory from an SRF33 object (.srf).
 //!
-//! isd の `readfile_srf()`（P/ECE SDK `tools/isd/isdsub.c`）と同じ読み方をする。
-//! 多バイト値はビッグエンディアン。
+//! The file is read the same way as `readfile_srf()` in isd (P/ECE SDK `tools/isd/isdsub.c`).
+//! Multi-byte values are big-endian.
 
+use crate::program::Segment;
 use crate::{Error, Result};
-
-/// メモリへ置くひとかたまりのデータ。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SrfSection {
-    pub addr: u32,
-    pub data: Vec<u8>,
-}
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-/// .srf を解析して、データを持つセクションを列挙する。
-pub fn parse_srf(b: &[u8]) -> Result<Vec<SrfSection>> {
+/// Parse an .srf and list the sections that carry data.
+pub fn parse_srf(b: &[u8]) -> Result<Vec<Segment>> {
     if b.len() < 16 {
         return Err(Error::Truncated {
-            what: "SRF ヘッダ",
+            what: "SRF header",
             len: b.len(),
         });
     }
     if (u16::from_be_bytes([b[0], b[1]]) | 8) != 0x000e {
-        return Err(Error::BadSrf("SRF33 のヘッダではありません".into()));
+        return Err(Error::BadSrf("not an SRF33 header".into()));
     }
     let mut out = Vec::new();
     let mut next = be32(b, 8).unwrap_or(0) as usize;
@@ -33,11 +27,11 @@ pub fn parse_srf(b: &[u8]) -> Result<Vec<SrfSection>> {
     while next != 0 {
         guard += 1;
         if guard > 10_000 {
-            return Err(Error::BadSrf("セクションの連結が循環しています".into()));
+            return Err(Error::BadSrf("section list contains a loop".into()));
         }
         let h = b
             .get(next..next + 44)
-            .ok_or_else(|| Error::BadSrf(format!("セクションヘッダ 0x{next:x} がファイルの外です")))?;
+            .ok_or_else(|| Error::BadSrf(format!("section header at 0x{next:x} is outside the file")))?;
         let following = be32(h, 0).unwrap() as usize;
         let addr = be32(h, 10).unwrap();
         let pos = be32(h, 34).unwrap() as usize;
@@ -45,10 +39,10 @@ pub fn parse_srf(b: &[u8]) -> Result<Vec<SrfSection>> {
         if len != 0 && pos != 0 {
             let data = b.get(pos..pos + len).ok_or_else(|| {
                 Error::BadSrf(format!(
-                    "セクションのデータ (0x{pos:x}, {len} バイト) がファイルの外です"
+                    "section data (0x{pos:x}, {len} bytes) is outside the file"
                 ))
             })?;
-            out.push(SrfSection {
+            out.push(Segment {
                 addr,
                 data: data.to_vec(),
             });
@@ -88,7 +82,7 @@ mod tests {
         let s = parse_srf(&srf).unwrap();
         assert_eq!(
             s,
-            vec![SrfSection {
+            vec![Segment {
                 addr: 0x100000,
                 data: b"abc".to_vec()
             }]

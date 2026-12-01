@@ -1,14 +1,15 @@
-//! P/ECE のフラッシュイメージ (PFI) とフラッシュファイルシステム (PFFS) を扱うライブラリ。
+//! Library for P/ECE flash images (PFI) and the P/ECE flash file system (PFFS).
 //!
-//! PFFS の操作は [`Flash`] トレイト（フラッシュの読み出しと 4KB セクタ単位の書き換え）の
-//! 上に実装されている。PFI ファイル ([`PfiImage`]) と実機 (`piece-usb` クレート) は
-//! どちらも [`Flash`] を実装するので、同じ [`Pffs`] のコードで扱える。
+//! The PFFS operations are implemented on top of the [`Flash`] trait (reading the flash and rewriting
+//! it in 4 KiB sectors). PFI files ([`PfiImage`]) and real devices (the `piece-usb` crate) both
+//! implement [`Flash`], so the same [`Pffs`] code works with either.
 
 mod error;
 mod flash;
 pub mod pex;
 mod pffs;
 mod pfi;
+pub mod program;
 pub mod srf;
 mod sysinfo;
 
