@@ -1,0 +1,17 @@
+[package]
+name = "pfiedit-cli"
+description = "Command-line front end of pfiedit (PFFS / PFI / P/ECE USB)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pfiedit"
+path = "src/main.rs"
+
+[dependencies]
+piece-core.workspace = true
+piece-usb.workspace = true
+anyhow.workspace = true
+clap.workspace = true

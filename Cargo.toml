@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/piece-core", "crates/piece-usb", "crates/pfiedit-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Unlicense"
+
+[workspace.dependencies]
+piece-core = { path = "crates/piece-core" }
+piece-usb = { path = "crates/piece-usb" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+encoding_rs = "0.8.44"
+nusb = "0.2.9"
+thiserror = "2.0.21"

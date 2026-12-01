@@ -1,0 +1,12 @@
+[package]
+name = "piece-usb"
+description = "USB access to a real P/ECE (pieceif protocol) using nusb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+piece-core.workspace = true
+nusb.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,3 @@
+# P/ECE (Aquaplus PME-001) をログイン中のユーザーが USB で扱えるようにする。
+# /etc/udev/rules.d/ にコピーし、`sudo udevadm control --reload` の後に P/ECE を挿し直す。
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0e19", ATTRS{idProduct}=="1000", TAG+="uaccess"
