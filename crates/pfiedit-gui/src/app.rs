@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use piece_core::{MAX_DIR, sector_count};
-use piece_usb::DeviceEntry;
+use piece_usb::{DeviceEntry, ImageParts};
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
 
@@ -49,6 +49,8 @@ impl Render for DragPreview {
 pub struct StartOptions {
     pub image: Option<PathBuf>,
     pub dir: Option<PathBuf>,
+    /// An updater to use instead of the bundled ku when writing the system area of a PFI image.
+    pub ku: Option<PathBuf>,
 }
 
 pub struct PfiEditor {
@@ -62,6 +64,7 @@ pub struct PfiEditor {
     busy: bool,
     pc_scroll: UniformListScrollHandle,
     pffs_scroll: UniformListScrollHandle,
+    ku: Option<PathBuf>,
 }
 
 const ROW_HEIGHT: f32 = 48.;
@@ -84,6 +87,7 @@ impl PfiEditor {
             busy: false,
             pc_scroll: UniformListScrollHandle::new(),
             pffs_scroll: UniformListScrollHandle::new(),
+            ku: opts.ku.clone(),
         };
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
@@ -262,11 +266,89 @@ impl PfiEditor {
         });
     }
 
+    /// Write a PFI image to the connected device: choose the image, then which parts to write (like WinPKu).
+    fn write_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Write PFI image to the P/ECE".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(image) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.choose_image_parts(image, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn choose_image_parts(&mut self, image: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.description.clone())
+            .unwrap_or_default();
+        let name = image
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let choices = [
+            ImageParts {
+                system: true,
+                pffs: false,
+            },
+            ImageParts {
+                system: true,
+                pffs: true,
+            },
+            ImageParts {
+                system: false,
+                pffs: true,
+            },
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Write {name} to the {target}?"),
+            Some(
+                "System area: the kernel and fonts, written by ku (the updater of the P/ECE SDK). Press A on the P/ECE \
+                 when ku asks; the P/ECE restarts afterwards.\n\
+                 PFFS: every file on the P/ECE is replaced by the files of the image.\n\
+                 The emergency kernel in the first two sectors is never written.",
+            ),
+            &["System area", "System area and PFFS", "PFFS only", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(ix) = answer.await else { return };
+            let Some(&parts) = choices.get(ix) else { return };
+            this.update(cx, |this, cx| this.write_image(image, parts, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn write_image(&mut self, image: PathBuf, parts: ImageParts, cx: &mut Context<Self>) {
+        let ku = self.ku.clone();
+        let label = if parts.system {
+            "Writing the image — when ku shows its screen on the P/ECE, press A (or wait 10 s)"
+        } else {
+            "Writing the PFFS of the image"
+        };
+        self.run(label, cx, move |slot| {
+            backend::write_image(slot, &image, parts, ku.as_deref()).map(Some)
+        });
+    }
+
     /// Another window, e.g. for a second P/ECE.
     fn new_window(&mut self, cx: &mut Context<Self>) {
         let start = StartOptions {
             image: None,
             dir: Some(self.pc_dir.clone()),
+            ku: self.ku.clone(),
         };
         let bounds = size(px(960.), px(600.));
         if let Err(e) = gpui_kit::open_window(crate::window_options(bounds, true), cx, move |window, cx| {
@@ -383,6 +465,7 @@ impl PfiEditor {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.snapshot.is_some();
         let has_pffs = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
+        let is_device = self.snapshot.as_ref().is_some_and(|s| s.is_device);
         let busy = self.busy;
         div()
             .flex()
@@ -414,6 +497,15 @@ impl PfiEditor {
                     .small()
                     .disabled(busy || !open)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .child(
+                Button::new("write-image")
+                    .icon(Icon::new(IconName::Upload))
+                    .label("PFI → P/ECE…")
+                    .small()
+                    .tooltip("Write a PFI image to the P/ECE (system area and/or PFFS)")
+                    .disabled(busy || !is_device)
+                    .on_click(cx.listener(|this, _, window, cx| this.write_image_dialog(window, cx))),
             )
             .child(div().w_4())
             .child(

@@ -13,6 +13,7 @@ mod pfi;
 pub mod program;
 pub mod srf;
 mod sysinfo;
+pub mod update;
 
 pub use error::{Error, Result};
 pub use flash::{

@@ -36,6 +36,7 @@ fn open(cx: &mut TestAppContext, image: &Path, pc: &Path) -> (AnyWindowHandle, E
     let start = StartOptions {
         image: Some(image.to_path_buf()),
         dir: Some(pc.to_path_buf()),
+        ku: None,
     };
     cx.update(gpui_kit::init);
     let (handle, view) = cx.update(|cx| {

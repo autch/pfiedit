@@ -46,6 +46,9 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("invalid kernel update image: {0}")]
+    BadImage(String),
+
     #[error("the files do not fit ({0})")]
     WontFit(crate::pffs::Space),
 

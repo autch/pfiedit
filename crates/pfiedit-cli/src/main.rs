@@ -94,6 +94,24 @@ enum Command {
     },
     /// Dump the whole flash of the device into a PFI image
     Rip { output: PathBuf },
+    /// Write a PFI image to the device, like WinPKu. By default only the system area (kernel and fonts) is
+    /// written; the emergency kernel in the first two sectors is never written
+    WritePfi {
+        #[arg(value_name = "IMAGE")]
+        pfi: PathBuf,
+        /// Also write the PFFS: every file on the device is replaced by the files of the image
+        #[arg(long)]
+        pffs: bool,
+        /// Write only the PFFS, not the system area
+        #[arg(long, conflicts_with = "pffs")]
+        pffs_only: bool,
+        /// Use this updater (`ku.srf` or ELF) instead of the bundled ku (a rebuild of sysdev/ku of the SDK)
+        #[arg(long, env = "PFIEDIT_KU", value_name = "KU")]
+        ku: Option<PathBuf>,
+        /// Do not ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// List connected P/ECE devices
     Devices,
     /// Transfer a program (.srf or ELF) to the device and run it
@@ -187,6 +205,22 @@ fn run(cli: Cli) -> Result<()> {
             format,
         } => return mkpfi(&all_bin, &output, size, format),
         Command::Devices => return devices(),
+        Command::WritePfi {
+            pfi,
+            pffs,
+            pffs_only,
+            ku,
+            yes,
+        } => {
+            let parts = piece_usb::ImageParts {
+                system: !pffs_only,
+                pffs: pffs || pffs_only,
+            };
+            if cli.image.is_some() {
+                bail!("this command needs a real device (remove --image)");
+            }
+            return write_pfi(cli.device.as_deref(), &pfi, parts, ku.as_deref(), yes);
+        }
         Command::Run { program, no_run } => {
             return run_program(cli.image.as_deref(), cli.device.as_deref(), &program, no_run);
         }
@@ -246,7 +280,9 @@ fn run(cli: Cli) -> Result<()> {
             write_pgm(&output, &pixels)?;
             println!("saved {}", output.display());
         }
-        Command::Mkpfi { .. } | Command::Devices | Command::Run { .. } => unreachable!(),
+        Command::Mkpfi { .. } | Command::Devices | Command::Run { .. } | Command::WritePfi { .. } => {
+            unreachable!()
+        }
     }
     target.finish()
 }
@@ -493,6 +529,111 @@ fn rip(target: &mut Target, output: &Path) -> Result<()> {
         .with_context(|| format!("cannot save {}", output.display()))?;
     println!("saved {}", output.display());
     Ok(())
+}
+
+fn write_pfi(
+    device: Option<&str>,
+    path: &Path,
+    parts: piece_usb::ImageParts,
+    ku: Option<&Path>,
+    yes: bool,
+) -> Result<()> {
+    use piece_usb::{finish_system_update, image_pffs_area, image_system_area};
+    // Read everything before connecting, so that a bad file is reported before the device is touched.
+    let pfi = PfiImage::load(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let ku = match (parts.system, ku) {
+        (false, _) => None,
+        (true, None) => Some(piece_usb::bundled_ku()),
+        (true, Some(p)) => {
+            let data = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
+            Some(Program::parse(&data).with_context(|| format!("cannot load {}", p.display()))?)
+        }
+    };
+    let mut piece = Piece::open_selected(device)?;
+    piece_usb::check_image_write(&piece, &pfi, parts)?;
+
+    let si = pfi.sysinfo();
+    println!(
+        "device: USB {}, BIOS v{}",
+        piece.location(),
+        SystemInfo::version_string(piece.bios_version())
+    );
+    println!("image:  {}", path.display());
+    if parts.system {
+        println!(
+            "  system area 0x{:06x}-0x{:06x} (kernel and fonts), written by ku",
+            piece_core::update::SYSTEM_TOP,
+            si.pffs_top - 1
+        );
+    }
+    if parts.pffs {
+        let files = Pffs::open(PfiImage::from_bytes(&pfi.to_bytes())?).map(|p| p.files().len());
+        println!(
+            "  PFFS 0x{:06x}-0x{:06x}: every file on the device is replaced{}",
+            si.pffs_top,
+            si.pffs_end - 1,
+            match files {
+                Ok(n) => format!(" ({n} files in the image)"),
+                Err(_) => " (the image has no valid PFFS)".to_string(),
+            }
+        );
+    }
+    if !yes && !confirm("Write to the device?")? {
+        bail!("cancelled");
+    }
+
+    if parts.pffs {
+        let wear = piece.write_pffs_area(image_pffs_area(&pfi), |done, total| {
+            eprint!("\rwriting the PFFS {:>4} / {} KiB", done / 1024, total / 1024);
+        })?;
+        eprintln!();
+        println!(
+            "PFFS written: sectors {} erased, {} programmed without erase, {} unchanged",
+            wear.erased, wear.programmed_only, wear.unchanged
+        );
+    }
+    if let Some(ku) = ku {
+        let system = image_system_area(&pfi);
+        match piece.start_system_update(system, &ku)? {
+            None => println!("system area: same as the image, nothing written"),
+            Some(u) => {
+                println!(
+                    "ku is running: it rewrites 0x{:06x}-0x{:06x} ({} sectors, {} byte image)",
+                    u.addr.start,
+                    u.addr.end - 1,
+                    sector_count((u.addr.end - u.addr.start) as usize),
+                    u.image_len
+                );
+                println!(
+                    "Press A on the P/ECE (or wait 10 seconds). Do not disconnect or reset it while it writes."
+                );
+                if u.resets {
+                    println!("The P/ECE restarts when the kernel has been written.");
+                }
+                let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
+                let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
+                let piece =
+                    finish_system_update(piece, &u, expected, std::time::Duration::from_secs(120), |t| {
+                        eprint!("\rwaiting for ku… {t} s");
+                    })?;
+                eprintln!();
+                println!(
+                    "system area written and verified (BIOS v{})",
+                    SystemInfo::version_string(piece.bios_version())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write as _;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
 /// Write pixels with levels 0-3 (0 is white) as an 8-bit grayscale PGM.

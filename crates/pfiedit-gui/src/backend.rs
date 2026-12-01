@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result, bail};
 use piece_core::fileset;
 use piece_core::pex::{ICON_SIZE, PexInfo};
+use piece_core::program::Program;
 use piece_core::{Flash, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, suggest_name, validate_name};
-use piece_usb::{DeviceEntry, Piece};
+use piece_usb::{DeviceEntry, ImageParts, Piece};
 
 /// What is open.
 pub enum Source {
@@ -23,11 +24,33 @@ pub enum Source {
 static OPEN_DEVICES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// A device opened by one of the windows. It is marked as in use until dropped.
-pub struct OpenDevice(Box<Piece>);
+pub struct OpenDevice(Option<Box<Piece>>);
+
+impl OpenDevice {
+    fn new(piece: Piece) -> Self {
+        OPEN_DEVICES.lock().unwrap().insert(piece.location().to_string());
+        OpenDevice(Some(Box::new(piece)))
+    }
+
+    fn piece(&self) -> &Piece {
+        self.0.as_ref().expect("an open device has a connection")
+    }
+
+    fn piece_mut(&mut self) -> &mut Piece {
+        self.0.as_mut().expect("an open device has a connection")
+    }
+
+    /// Take the connection out (the device stays marked as in use until it is wrapped again).
+    fn take(mut self) -> Piece {
+        *self.0.take().expect("an open device has a connection")
+    }
+}
 
 impl Drop for OpenDevice {
     fn drop(&mut self) {
-        OPEN_DEVICES.lock().unwrap().remove(self.0.location());
+        if let Some(p) = &self.0 {
+            OPEN_DEVICES.lock().unwrap().remove(p.location());
+        }
     }
 }
 
@@ -63,15 +86,13 @@ impl Source {
     }
 
     pub fn connect(entry: &DeviceEntry) -> Result<Self> {
-        let piece = Piece::open(entry)?;
-        OPEN_DEVICES.lock().unwrap().insert(piece.location().to_string());
-        Ok(Source::Device(OpenDevice(Box::new(piece))))
+        Ok(Source::Device(OpenDevice::new(Piece::open(entry)?)))
     }
 
     fn flash(&mut self) -> &mut dyn Flash {
         match self {
             Source::Image { pfi, .. } => pfi,
-            Source::Device(d) => d.0.as_mut(),
+            Source::Device(d) => d.piece_mut(),
         }
     }
 
@@ -82,10 +103,10 @@ impl Source {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
-            Source::Device(d) if d.0.is_emergency_kernel() => {
-                format!("P/ECE at USB {} (emergency kernel)", d.0.location())
+            Source::Device(d) if d.piece().is_emergency_kernel() => {
+                format!("P/ECE at USB {} (emergency kernel)", d.piece().location())
             }
-            Source::Device(d) => format!("P/ECE at USB {}", d.0.location()),
+            Source::Device(d) => format!("P/ECE at USB {}", d.piece().location()),
         }
     }
 
@@ -96,7 +117,7 @@ impl Source {
     /// USB location of an open device.
     pub fn location(&self) -> Option<String> {
         match self {
-            Source::Device(d) => Some(d.0.location().to_string()),
+            Source::Device(d) => Some(d.piece().location().to_string()),
             Source::Image { .. } => None,
         }
     }
@@ -272,6 +293,68 @@ pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
     }
     Ok(Report { message, wear })
 }
+
+/// Write `parts` of a PFI image to the connected device: first the PFFS (with the kernel's flash commands),
+/// then the system area with `ku`, waiting until ku has written it and the device is back.
+pub fn write_image(
+    slot: &mut Option<Source>,
+    image: &Path,
+    parts: ImageParts,
+    ku: Option<&Path>,
+) -> Result<Report> {
+    let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
+    let ku = match (parts.system, ku) {
+        (false, _) => None,
+        (true, None) => Some(piece_usb::bundled_ku()),
+        (true, Some(p)) => {
+            let data = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
+            Some(Program::parse(&data).with_context(|| format!("cannot load {}", p.display()))?)
+        }
+    };
+    let Some(Source::Device(dev)) = slot.as_mut() else {
+        bail!("connect a P/ECE first");
+    };
+    piece_usb::check_image_write(dev.piece(), &pfi, parts)?;
+
+    let mut done = Vec::new();
+    let mut wear = WearStats::default();
+    if parts.pffs {
+        wear = dev
+            .piece_mut()
+            .write_pffs_area(piece_usb::image_pffs_area(&pfi), |_, _| {})?;
+        done.push("PFFS");
+    }
+    if let Some(ku) = ku {
+        let system = piece_usb::image_system_area(&pfi);
+        match dev.piece_mut().start_system_update(system, &ku)? {
+            None => done.push("system area (unchanged)"),
+            Some(u) => {
+                let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
+                let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
+                let Some(Source::Device(dev)) = slot.take() else {
+                    unreachable!()
+                };
+                let piece = dev.take();
+                let location = piece.location().to_string();
+                let result = piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |_| {});
+                OPEN_DEVICES.lock().unwrap().remove(&location);
+                *slot = Some(Source::Device(OpenDevice::new(result?)));
+                done.push("system area");
+            }
+        }
+    }
+    Ok(Report {
+        message: format!(
+            "Wrote {} of {}",
+            done.join(" and "),
+            image.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        wear,
+    })
+}
+
+/// How long to wait for ku (it waits up to 10 seconds for the A button, then writes and resets).
+const UPDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Copy PFFS files into a PC directory.
 pub fn extract(src: &mut Source, names: &[String], dir: &Path) -> Result<Report> {

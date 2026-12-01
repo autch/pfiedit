@@ -22,9 +22,25 @@ Paths of the SDK files are relative to the SDK installation directory (`/usr/pie
 | `crates/piece-core/src/sysinfo.rs` | `include/piece.h` | The `SYSTEMINFO` structure |
 | `crates/piece-core/src/pex.rs` | `include/piece.h` | The `pffsFileHEADER` structure of `.pex` files |
 | `crates/piece-core/src/srf.rs` | `tools/isd/isdsub.c` | Reading SRF33 objects (`readfile_srf`) |
-| `crates/piece-usb/src/lib.rs` | `tools/isd/pieceif.c`, `tools/isd/isdsub.c`, `include/piece.h` | The USB protocol of `pieceif.dll` (command numbers, version handshake, application control, flash erase/program, RTC, LCD capture, required BIOS versions) and the `PCETIME` structure |
+| `crates/piece-usb/src/lib.rs` | `tools/isd/pieceif.c`, `tools/isd/isdsub.c`, `include/piece.h`, `tools/winpku/winpku.c` | The USB protocol of `pieceif.dll` (command numbers, version handshake, application control, flash erase/program, RTC, LCD capture, required BIOS versions), the `PCETIME` structure, and the kernel update procedure of WinPKu (sending the image and `ku`) |
+| `crates/piece-core/src/update.rs` | `tools/ppack/ppack.c`, `tools/ppack/iz.c`, `tools/winpku/winpku.c`, `sysdev/ku/fwr.c` | The compressed image format of `ppack -e` (header, zlib parameters, CRCs) and the addresses used by WinPKu and `ku` |
 
-These files were rewritten in Rust; no C source was copied verbatim.
+These files were rewritten in Rust; no C source was copied verbatim into them.
+
+### ku (kernel updater)
+
+`firmware/ku/` contains the source of `ku`, the kernel updater of the SDK (`sysdev/ku`: `boot.c`, `kumain.c`,
+`kumain.h`, `fwr.c`, `inflate.c`, `inflate.h`, `doprnt.c`, `crc32.c`, `piecezl.h`), rebuilt with the LLVM
+S1C33 toolchain. The program built from it, `crates/piece-usb/firmware/ku.elf`, is bundled into pfiedit.
+The sources are the SDK's, with these changes (marked with `pfiedit:` comments):
+
+- `boot.c`: the application header is marked `__attribute__((used))` so that the compiler keeps it.
+- `fwr.c`: the jump to the reset vector after the update is written in C, because the LLVM assembler has no
+  `xld.w` pseudo-instruction.
+- All files: the trailing end-of-file character (0x1a) was removed.
+
+The Japanese comments and messages are kept in their original encoding (Shift_JIS), because the messages
+are shown on the P/ECE.
 The parts of these files that are not derived from the SDK are under the MIT License.
 
 ## Redistribution terms of AQUAPLUS

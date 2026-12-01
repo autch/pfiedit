@@ -12,8 +12,10 @@ license = "MIT"
 piece-core = { path = "crates/piece-core" }
 piece-usb = { path = "crates/piece-usb" }
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+crc32fast = "1.5.6"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 encoding_rs = "0.8.44"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 gpui-kit = "0.12.0"
 nusb = "0.2.9"
 thiserror = "2.0.21"

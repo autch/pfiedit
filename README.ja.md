@@ -16,11 +16,13 @@ P/ECE SDK 付属の WinISD のオープンソースな代替を目指してい�
 | `crates/piece-usb` | 実機との USB 通信（`pieceif.dll` と同じプロトコル）。[nusb](https://docs.rs/nusb) を使うので C ライブラリ不要 |
 | `crates/pfiedit-cli` | コマンドライン版 `pfiedit` |
 | `crates/pfiedit-gui` | GUI の試作版 `pfiedit-gui`。[gpui](https://gpui.rs) と [GPUI Kit](https://gpui-kit.com) を使用 |
+| `firmware/ku` | P/ECE SDK のカーネル更新プログラム `ku` を LLVM S1C33 ツールチェーンでビルドし直したもの。成果物は `piece-usb` に同梱 |
 
 PFFS は `Flash` トレイト（読み出し、4 KiB セクタの消去、書き込み）の上に実装してあり、
 PFI イメージ (`PfiImage`) と実機 (`Piece`) のどちらでも同じコードで動きます。
 実機ではカーネルのフラッシュ消去・書き込みコマンドを使い、一連の変更の前後で実行中のアプリを停止・再開します。
-USB 経由で書き換えるのは PFFS 領域だけで、カーネル領域と先頭 2 セクタ（緊急カーネル）には一切書き込みません。
+ファイル操作で書き換えるのは PFFS 領域だけです。システム領域（カーネルとフォント）は `write-pfi` が `ku` を通してだけ書き、
+先頭 2 セクタ（緊急カーネル）には一切書き込みません。
 
 ### フラッシュの摩耗への配慮
 
@@ -64,6 +66,9 @@ pfiedit run hello.elf                   # プログラム（.srf または ELF�
 pfiedit capture screen.pgm              # 画面キャプチャ
 pfiedit devices                         # 接続中の P/ECE を番号と USB の位置つきで一覧
 pfiedit -d 3-1.4 ls                     # 複数台つないでいるときに 1 台を選ぶ（-d 1 でも可）
+pfiedit write-pfi piece.pfi             # PFI のシステム領域（カーネルとフォント）を実機へ書く（WinPKu 相当）
+pfiedit write-pfi piece.pfi --pffs      # PFFS も書く
+pfiedit write-pfi piece.pfi --pffs-only # PFFS だけを書く
 ```
 
 ファイルセット（`.pfs`。WinISD と同じもの）は、アプリケーションを構成するファイルを 1 行に 1 つずつ、
@@ -107,6 +112,25 @@ cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
 
+### PFI イメージを実機へ書き込む
+
+`write-pfi`（GUI では *PFI → P/ECE…*）は PFI イメージを実機へ書き込みます。先頭 2 セクタの緊急カーネルは
+決して書き換えないので、実機はいつでも復旧できます。
+
+- **システム領域**（カーネルとフォント。`0xc02000` から PFFS の手前まで）は、そこで動いているカーネル自身には
+  書き換えられません。WinPKu と同じく、圧縮したイメージを SRAM に送り、P/ECE SDK の更新プログラム `ku`
+  を実行します。pfiedit は、SDK の ku のソースを LLVM S1C33 ツールチェーンでビルドし直したものを同梱しています
+  （`firmware/ku`。SDK の `sysdev/ku/ku.srf` など別のビルドを使うには `--ku` か `PFIEDIT_KU` で指定）。`ku` が求めたら P/ECE の A ボタンを
+  押してください（10 秒待っても進みます）。カーネルを書き終えると P/ECE は再起動し、pfiedit は書いた範囲を
+  読み戻して確かめます。`ku` は書き込む範囲のセクタをすべて消去するので、実機と違うセクタの範囲だけを送り、
+  システム領域が同じなら何も送りません。
+- **PFFS** はカーネルのフラッシュ書き込みコマンドで、セクタごとに書きます。内容が同じセクタは書きません。
+  実機のファイルはすべて、イメージのファイルに置き換わります。
+
+イメージと実機は、フラッシュのサイズと PFFS の位置が同じでなければなりません。緊急カーネルはフラッシュの
+書き込みコマンドを持たないので、緊急カーネルではシステム領域だけを書けます（PFFS は通常のカーネルに戻ってから
+書いてください）。
+
 ## USB の準備
 
 - **Windows**: [Zadig](https://zadig.akeo.ie/) で `PIECE PME-001` に WinUSB ドライバを入れます
@@ -129,6 +153,9 @@ cargo test
 | `PFIEDIT_TEST_SRF` | `:` 区切りの `.srf`。解析できることを確かめる |
 | `PFIEDIT_TEST_ELF` | `:` 区切りの ELF 実行ファイル。解析できることを確かめる |
 | `PFIEDIT_ELF2SRF` | piece-toolchain-llvm の `elf2srf.py` のパス。`PFIEDIT_TEST_ELF` の各 ELF を `.srf` に変換し、両者が同じアドレスに同じバイト列を置くことを確かめる |
+| `PFIEDIT_EMU`、`PFIEDIT_EMU_PFI` | `piece-emu-system` と PFI イメージ。同梱の ku を更新イメージと一緒に `startup.pex` としてイメージの複製に入れてエミュレータで動かし、ku が書いたフラッシュを確かめる。緊急カーネルと PFFS は変わってはならない |
+| `PFIEDIT_EMU_SOURCE` | 上と組み合わせて、システム領域の書き込み元にする PFI イメージ。ku がカーネルを書き換えてリセットする場合を試す（指定しないとフォント領域の 1 バイトを変える） |
+| `PFIEDIT_SDK` | P/ECE SDK のディレクトリ。ppack が作った `update/all.img` を展開して `update/all.bin` と比べ、pfiedit が `all.bin` から作るイメージも同じ内容に展開されることを確かめる |
 
 ## ライセンス
 

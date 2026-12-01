@@ -224,3 +224,25 @@ fn parse_real_elf() {
         );
     }
 }
+
+/// Check the kernel update image format against ppack's output: `PFIEDIT_SDK` points to the P/ECE SDK
+/// (its `update/all.img` is `ppack -e -bc02000 all.bin`).
+#[test]
+fn kernel_image_matches_ppack() {
+    let Some(sdk) = std::env::var_os("PFIEDIT_SDK").map(PathBuf::from) else {
+        eprintln!("PFIEDIT_SDK is not set; skipping");
+        return;
+    };
+    use piece_core::update::{SYSTEM_TOP, pack_image, unpack_image};
+    let all_bin = std::fs::read(sdk.join("update/all.bin")).unwrap();
+    let all_img = std::fs::read(sdk.join("update/all.img")).unwrap();
+    assert_eq!(unpack_image(&all_img).unwrap(), (SYSTEM_TOP, all_bin.clone()));
+    let ours = pack_image(SYSTEM_TOP, &all_bin);
+    // Same header as ppack, except the name (ppack leaves it empty, WinPKu writes "pcekn"; ku only
+    // follows ofs_data) and resv2 (uninitialized in ppack).
+    assert_eq!(ours[..2], all_img[..2]);
+    assert_eq!(ours[4..8], all_img[4..8]);
+    assert_eq!(ours[12..16], all_img[12..16]);
+    assert_eq!(unpack_image(&ours).unwrap().1, all_bin);
+    eprintln!("ppack: {} bytes, ours: {} bytes", all_img.len(), ours.len());
+}

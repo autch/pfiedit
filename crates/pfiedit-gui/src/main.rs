@@ -1,6 +1,6 @@
 //! pfiedit-gui: graphical front end of pfiedit (prototype).
 //!
-//! Usage: `pfiedit-gui [IMAGE.pfi] [--dir DIR]`
+//! Usage: `pfiedit-gui [IMAGE.pfi] [--dir DIR] [--ku KU.srf]`
 //! With the `screenshot` feature: `pfiedit-gui --screenshot OUT.png [IMAGE.pfi] [--dir DIR]`
 
 mod app;
@@ -24,13 +24,17 @@ struct Args {
 
 fn parse_args() -> Args {
     let mut args = Args {
-        start: StartOptions::default(),
+        start: StartOptions {
+            ku: std::env::var_os("PFIEDIT_KU").map(PathBuf::from),
+            ..Default::default()
+        },
         screenshot: None,
     };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--dir") => args.start.dir = it.next().map(PathBuf::from),
+            Some("--ku") => args.start.ku = it.next().map(PathBuf::from),
             Some("--screenshot") => args.screenshot = it.next().map(PathBuf::from),
             _ => args.start.image = Some(PathBuf::from(a)),
         }

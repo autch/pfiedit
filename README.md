@@ -16,13 +16,14 @@ There are libraries, a command-line tool and an early GUI prototype.
 | `crates/piece-usb` | USB communication with a real device (the same protocol as `pieceif.dll`). Uses [nusb](https://docs.rs/nusb), so no C library is needed |
 | `crates/pfiedit-cli` | The `pfiedit` command-line tool |
 | `crates/pfiedit-gui` | The `pfiedit-gui` GUI prototype, built with [gpui](https://gpui.rs) and [GPUI Kit](https://gpui-kit.com) |
+| `firmware/ku` | The kernel updater `ku` of the P/ECE SDK, rebuilt with the LLVM S1C33 toolchain; the result is bundled into `piece-usb` |
 
 The PFFS is implemented on top of the `Flash` trait (read, erase a 4 KiB sector, program), so the same code
 works on a PFI image (`PfiImage`) and on a real device (`Piece`).
 On a device, sectors are erased and programmed with the kernel's flash commands, and the running
 application is stopped and restarted around each batch of changes.
-Only the PFFS area is ever written over USB; the kernel area and the first two sectors
-(the emergency kernel) are never touched.
+File operations write only the PFFS area. The system area (kernel and fonts) is written only by
+`write-pfi`, through `ku`; the first two sectors (the emergency kernel) are never touched.
 
 ### Flash wear
 
@@ -68,6 +69,9 @@ pfiedit run hello.elf                   # transfer a program (.srf or ELF) and r
 pfiedit capture screen.pgm              # screen capture
 pfiedit devices                         # list connected P/ECEs with their number and USB location
 pfiedit -d 3-1.4 ls                     # choose one when several are connected (or -d 1)
+pfiedit write-pfi piece.pfi             # write the system area (kernel and fonts) of a PFI, like WinPKu
+pfiedit write-pfi piece.pfi --pffs      # ... and the PFFS too
+pfiedit write-pfi piece.pfi --pffs-only # only the PFFS
 ```
 
 A file set (`.pfs`, as used by WinISD) is a text file that lists the files of an application, one per line,
@@ -109,6 +113,25 @@ cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
 
+### Writing a PFI image to a device
+
+`write-pfi` (and *PFI → P/ECE…* in the GUI) writes a PFI image to a real device. The emergency kernel in the
+first two sectors is never written, so the device can always be recovered.
+
+- The **system area** (kernel and fonts, `0xc02000` up to the PFFS) cannot be rewritten by the kernel that
+  runs from it. As WinPKu does, pfiedit sends a compressed image to SRAM and runs `ku`, the updater of the
+  P/ECE SDK. pfiedit bundles `ku` rebuilt from the SDK's source with the LLVM S1C33 toolchain
+  (`firmware/ku`; `--ku` or `PFIEDIT_KU` selects another build, such as the SDK's `sysdev/ku/ku.srf`).
+  Press A on the P/ECE when `ku` asks
+  (or wait 10 seconds); the P/ECE restarts after the kernel has been written, and pfiedit reads the area
+  back to confirm it. `ku` erases every sector it writes, so only the span of sectors that differ from the
+  device is sent, and nothing at all when the system area is already the same.
+- The **PFFS** is written with the kernel's flash commands, sector by sector, skipping sectors that are
+  already the same. Every file on the device is replaced by the files of the image.
+
+The image must have the same flash size and PFFS location as the device. The emergency kernel has no flash
+commands: with it, only the system area can be written (then write the PFFS after the normal kernel is back).
+
 ## USB setup
 
 - **Windows**: install the WinUSB driver for `PIECE PME-001` with [Zadig](https://zadig.akeo.ie/)
@@ -131,6 +154,9 @@ Additional checks against real PFI images and the C tools are enabled with envir
 | `PFIEDIT_TEST_SRF` | `.srf` files separated by `:`. They must parse |
 | `PFIEDIT_TEST_ELF` | ELF executables separated by `:`. They must parse |
 | `PFIEDIT_ELF2SRF` | Path to `elf2srf.py` from piece-toolchain-llvm. Each ELF in `PFIEDIT_TEST_ELF` is converted to an `.srf`, and both must load the same bytes at the same addresses |
+| `PFIEDIT_EMU`, `PFIEDIT_EMU_PFI` | `piece-emu-system` and a PFI image. The bundled ku is run on the emulator (packed with an update image as `startup.pex` of a copy of the image), and the flash it writes is checked; the emergency kernel and the PFFS must stay untouched |
+| `PFIEDIT_EMU_SOURCE` | With the above: a PFI image whose system area is written, so that ku rewrites the kernel and resets (otherwise a byte in the font area is changed) |
+| `PFIEDIT_SDK` | The P/ECE SDK directory. `update/all.img` (made by ppack) is decoded and compared with `update/all.bin`, and the image pfiedit builds from `all.bin` is checked to decode to the same data |
 
 ## License
 

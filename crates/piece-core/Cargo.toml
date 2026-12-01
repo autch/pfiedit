@@ -7,5 +7,7 @@ rust-version.workspace = true
 license = "MIT AND LicenseRef-PIECE-SDK"
 
 [dependencies]
+crc32fast.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true
 thiserror.workspace = true

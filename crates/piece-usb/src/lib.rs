@@ -18,7 +18,7 @@ use std::time::Duration;
 use nusb::MaybeFuture;
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
 use piece_core::program::Program;
-use piece_core::{FLASH_TOP, Flash, SECTOR_SIZE, SystemInfo};
+use piece_core::{FLASH_TOP, Flash, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, update, update_sector};
 
 pub const VENDOR_ID: u16 = 0x0e19;
 pub const PRODUCT_ID: u16 = 0x1000;
@@ -97,6 +97,20 @@ pub enum Error {
     #[error("refusing to write outside the PFFS area over USB (0x{0:06x})")]
     OutsidePffs(u32),
 
+    #[error("the image does not match the device: {0}")]
+    LayoutMismatch(String),
+
+    #[error("the compressed system area is too large for ku ({len} bytes, at most {max})")]
+    ImageTooLarge { len: usize, max: usize },
+
+    #[error(
+        "the system area could not be confirmed (did ku finish? check the P/ECE, then compare with `pfiedit rip`)"
+    )]
+    UpdateNotConfirmed,
+
+    #[error("unsuitable updater program: {0}")]
+    BadUpdater(String),
+
     #[error(
         "segment at 0x{addr:06x} ({len} bytes) is outside the SRAM (0x{sram_top:06x}-0x{:06x})",
         sram_end.wrapping_sub(1)
@@ -132,6 +146,138 @@ impl From<Error> for piece_core::Error {
         match e {
             Error::Core(c) => c,
             e => piece_core::Error::Device(Box::new(e)),
+        }
+    }
+}
+
+/// A system area update started by [`Piece::start_system_update`].
+#[derive(Debug, Clone)]
+pub struct SystemUpdate {
+    /// Flash addresses `ku` rewrites.
+    pub addr: std::ops::Range<u32>,
+    /// Size of the compressed image sent to the device.
+    pub image_len: usize,
+    /// Whether the kernel is rewritten, so that the device resets when `ku` is done.
+    pub resets: bool,
+}
+
+/// `ku`, the kernel updater of the P/ECE SDK (`sysdev/ku`), rebuilt with the LLVM S1C33 toolchain from
+/// the sources in `firmware/ku`.
+pub const BUNDLED_KU: &[u8] = include_bytes!("../firmware/ku.elf");
+
+/// The bundled `ku` ([`BUNDLED_KU`]).
+pub fn bundled_ku() -> Program {
+    Program::parse(BUNDLED_KU).expect("the bundled ku is a valid ELF")
+}
+
+/// Which parts of a PFI image to write to a device. The emergency kernel in the first two sectors is
+/// never written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageParts {
+    /// The system area: kernel and fonts, from [`update::SYSTEM_TOP`] to the PFFS (written by `ku`).
+    pub system: bool,
+    /// The PFFS area (written with the kernel's flash commands).
+    pub pffs: bool,
+}
+
+/// The system area of a PFI image (from [`update::SYSTEM_TOP`] up to the PFFS).
+pub fn image_system_area(pfi: &PfiImage) -> &[u8] {
+    let si = pfi.sysinfo();
+    &pfi.data()[(update::SYSTEM_TOP - FLASH_TOP) as usize..(si.pffs_top - FLASH_TOP) as usize]
+}
+
+/// The PFFS area of a PFI image.
+pub fn image_pffs_area(pfi: &PfiImage) -> &[u8] {
+    let si = pfi.sysinfo();
+    &pfi.data()[(si.pffs_top - FLASH_TOP) as usize..(si.pffs_end - FLASH_TOP) as usize]
+}
+
+/// Check that `parts` of `pfi` can be written to the device.
+pub fn check_image_write(piece: &Piece, pfi: &PfiImage, parts: ImageParts) -> Result<()> {
+    check_layout(piece.sysinfo(), pfi, parts)
+}
+
+fn check_layout(dev: &SystemInfo, pfi: &PfiImage, parts: ImageParts) -> Result<()> {
+    let img = pfi.sysinfo();
+    img.validate()?;
+    let mismatch = |m: String| Err(Error::LayoutMismatch(m));
+    if img.pffs_top < update::SYSTEM_TOP {
+        return mismatch("the PFFS of the image overlaps the emergency kernel".into());
+    }
+    if parts.system {
+        let sys = image_system_area(pfi);
+        if sys.get(8..28) != Some(b"Piece Kernel Program".as_slice()) {
+            return mismatch("the image has no kernel at 0xc02000".into());
+        }
+    }
+    if dev.is_emergency_kernel() {
+        // The emergency kernel has no flash commands and does not report the flash layout.
+        if parts.pffs {
+            return mismatch(
+                "the emergency kernel cannot write the PFFS; write the system area first, then the PFFS \
+                 with the normal kernel"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    if dev.flash_size() != img.flash_size() {
+        return mismatch(format!(
+            "{} KiB flash in the image, {} KiB on the device",
+            img.flash_size() / 1024,
+            dev.flash_size() / 1024
+        ));
+    }
+    if (dev.pffs_top, dev.pffs_end) != (img.pffs_top, img.pffs_end) {
+        return mismatch(format!(
+            "the PFFS is at 0x{:06x}-0x{:06x} in the image, 0x{:06x}-0x{:06x} on the device",
+            img.pffs_top, img.pffs_end, dev.pffs_top, dev.pffs_end
+        ));
+    }
+    Ok(())
+}
+
+/// Wait until `ku` has written a system area update and check the result by reading it back.
+///
+/// `piece` is the connection used to start the update; when the device resets, the connection is lost
+/// and the device at the same USB `location` is opened again. `expected` is the data of `update.addr`.
+/// `tick` is called about once a second with the seconds waited so far. Returns the connection to use
+/// afterwards.
+pub fn finish_system_update(
+    mut piece: Piece,
+    update: &SystemUpdate,
+    expected: &[u8],
+    timeout: Duration,
+    mut tick: impl FnMut(u64),
+) -> Result<Piece> {
+    let location = piece.location().to_string();
+    let start = std::time::Instant::now();
+    let mut buf = vec![0u8; expected.len()];
+    let mut connected = Some(piece);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        tick(start.elapsed().as_secs());
+        if connected.is_none() {
+            connected = list_devices()
+                .ok()
+                .and_then(|l| select_device(l, Some(&location)).ok())
+                .and_then(|d| Piece::open(&d).ok());
+        }
+        if let Some(p) = connected.as_mut() {
+            match p.read_mem(update.addr.start, &mut buf) {
+                Ok(()) if buf == expected => {
+                    piece = connected.take().unwrap();
+                    // After a reset the kernel may report a different SYSTEMINFO.
+                    piece.refresh_version()?;
+                    return Ok(piece);
+                }
+                Ok(()) => {}
+                // Lost while ku writes with interrupts disabled or while the device resets.
+                Err(_) => connected = None,
+            }
+        }
+        if start.elapsed() > timeout {
+            return Err(Error::UpdateNotConfirmed);
         }
     }
 }
@@ -533,6 +679,83 @@ impl Piece {
         Ok(())
     }
 
+    /// Bring the PFFS area of the device to `data` (the contents of `pffs_top..pffs_end`), sector by sector.
+    /// Sectors that are already the same are not touched and blank sectors are not erased.
+    pub fn write_pffs_area(
+        &mut self,
+        data: &[u8],
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<WearStats> {
+        let si = self.sysinfo;
+        let len = (si.pffs_end - si.pffs_top) as usize;
+        if data.len() != len {
+            return Err(Error::LayoutMismatch(format!(
+                "the image has a {} KiB PFFS area, the device {} KiB",
+                data.len() / 1024,
+                len / 1024
+            )));
+        }
+        let mut wear = WearStats::default();
+        self.begin_update()?;
+        let result = (|| {
+            for (i, chunk) in data.chunks(SECTOR_SIZE).enumerate() {
+                let addr = si.pffs_top + (i * SECTOR_SIZE) as u32;
+                wear.record(update_sector(self, addr, chunk)?);
+                progress((i + 1) * SECTOR_SIZE, len);
+            }
+            Ok::<_, Error>(())
+        })();
+        let end = self.end_update();
+        result?;
+        end?;
+        Ok(wear)
+    }
+
+    /// Start rewriting the system area (kernel and fonts, from [`update::SYSTEM_TOP`]) with `data`, using
+    /// the updater program `ku` (`ku.srf` of the P/ECE SDK).
+    ///
+    /// Only the span of sectors that differ from the device is sent, because `ku` erases every sector it
+    /// writes. Returns `None` when nothing differs. Otherwise `ku` is running when this returns: it asks
+    /// for the A button (or waits 10 seconds), writes the flash and, when the kernel was rewritten, resets
+    /// the device, which then reconnects to USB.
+    pub fn start_system_update(&mut self, data: &[u8], ku: &Program) -> Result<Option<SystemUpdate>> {
+        let mut current = vec![0u8; data.len()];
+        self.read_mem(update::SYSTEM_TOP, &mut current)?;
+        let Some(span) = update::changed_span(&current, data) else {
+            return Ok(None);
+        };
+        let top = update::SYSTEM_TOP + span.start as u32;
+        let image = update::pack_image(top, &data[span.clone()]);
+        if image.len() > update::IMAGE_MAX {
+            return Err(Error::ImageTooLarge {
+                len: image.len(),
+                max: update::IMAGE_MAX,
+            });
+        }
+        for seg in &ku.segments {
+            if seg.end() > update::IMAGE_ADDR as u64 {
+                return Err(Error::BadUpdater(format!(
+                    "it overlaps the image area at 0x{:06x}",
+                    update::IMAGE_ADDR
+                )));
+            }
+        }
+        if !self.is_emergency_kernel() {
+            self.app_stop()?;
+        }
+        self.write_mem(update::IMAGE_ADDR, &image)?;
+        // The emergency kernel does not report the application status, so starting ku is not confirmed.
+        match self.load_program(ku, true) {
+            Err(Error::AppControlTimeout(_)) if self.is_emergency_kernel() => {}
+            r => r?,
+        }
+        Ok(Some(SystemUpdate {
+            addr: top..update::SYSTEM_TOP + span.end as u32,
+            image_len: image.len(),
+            resets: top < update::KERNEL_END,
+        }))
+    }
+
     /// Read the whole flash (to dump it into a PFI). `progress` receives the bytes read so far and the total.
     pub fn read_flash(&mut self, mut progress: impl FnMut(usize, usize)) -> Result<Vec<u8>> {
         let size = self.sysinfo.flash_size();
@@ -601,6 +824,73 @@ impl Flash for Piece {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image(size: piece_core::FlashSize) -> PfiImage {
+        let mut all = vec![0u8; 64];
+        all[8..28].copy_from_slice(b"Piece Kernel Program");
+        PfiImage::from_all_bin(&all, size).unwrap()
+    }
+
+    #[test]
+    fn bundled_ku_fits_below_the_image() {
+        let ku = bundled_ku();
+        let head = &ku.segments[0];
+        assert_eq!(head.addr, 0x100000);
+        // pceAPPHEAD signature APPSIG_OLD ('iSmA'), as in the SDK's ku
+        assert_eq!(&head.data[..4], b"iSmA");
+        assert!(ku.segments.iter().all(|s| s.end() <= update::IMAGE_ADDR as u64));
+    }
+
+    #[test]
+    fn image_layout_checks() {
+        use piece_core::FlashSize;
+        let both = ImageParts {
+            system: true,
+            pffs: true,
+        };
+        let pfi = image(FlashSize::K512);
+        let dev = *pfi.sysinfo();
+        assert!(check_layout(&dev, &pfi, both).is_ok());
+        assert_eq!(
+            image_system_area(&pfi).len(),
+            (dev.pffs_top - update::SYSTEM_TOP) as usize
+        );
+        assert_eq!(
+            image_pffs_area(&pfi).len(),
+            (dev.pffs_end - dev.pffs_top) as usize
+        );
+        // a 2 MiB image on a 512 KiB device
+        assert!(matches!(
+            check_layout(&dev, &image(FlashSize::M2), both),
+            Err(Error::LayoutMismatch(_))
+        ));
+        // the emergency kernel: system area only
+        let mut emergency = dev;
+        emergency.bios_ver = SystemInfo::EMERGENCY_BIOS_VER;
+        let system = ImageParts {
+            system: true,
+            pffs: false,
+        };
+        assert!(check_layout(&emergency, &image(FlashSize::M2), system).is_ok());
+        assert!(check_layout(&emergency, &pfi, both).is_err());
+        // no kernel in the image
+        let mut bytes = pfi.to_bytes();
+        let off = bytes.len() - pfi.data().len() + 0x2000 + 8;
+        bytes[off] = b'X';
+        let broken = PfiImage::from_bytes(&bytes).unwrap();
+        assert!(check_layout(&dev, &broken, system).is_err());
+        assert!(
+            check_layout(
+                &dev,
+                &broken,
+                ImageParts {
+                    system: false,
+                    pffs: true
+                }
+            )
+            .is_ok()
+        );
+    }
 
     #[test]
     fn device_selection() {
