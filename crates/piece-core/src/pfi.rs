@@ -269,6 +269,26 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_sector_rewrites_even_unchanged_contents() {
+        use crate::{SectorUpdate, rewrite_sector, update_sector};
+        let mut pfi = PfiImage::from_all_bin(&fake_all_bin(), FlashSize::K512).unwrap();
+        let addr = pfi.sysinfo().pffs_top;
+        let data = [0x12, 0x34, 0xff, 0xff];
+        update_sector(&mut pfi, addr, &data).unwrap();
+        assert_eq!(
+            update_sector(&mut pfi, addr, &data).unwrap(),
+            SectorUpdate::Unchanged
+        );
+        assert_eq!(
+            rewrite_sector(&mut pfi, addr, &data).unwrap(),
+            SectorUpdate::ErasedAndProgrammed
+        );
+        let mut back = [0u8; 8];
+        pfi.read(addr, &mut back).unwrap();
+        assert_eq!(back, [0x12, 0x34, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    }
+
+    #[test]
     fn rejects_non_all_bin() {
         assert!(matches!(
             PfiImage::from_all_bin(&[0; 64], FlashSize::M2),

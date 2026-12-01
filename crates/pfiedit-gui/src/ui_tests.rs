@@ -313,3 +313,92 @@ async fn the_delete_key_acts_on_the_pffs_pane_only(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Cancel");
     assert_eq!(files_in(&image), vec!["on_pece.dat"]);
 }
+
+/// Drop paths from the OS file manager onto an element.
+fn drop_external(
+    window: &mut gpui_kit::Window,
+    target: &'static str,
+    paths: Vec<PathBuf>,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+    let position = window.find(target).bounds().center();
+    window.dispatch_event(
+        PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.into_iter().collect()),
+        }),
+        cx,
+    );
+    window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+}
+
+#[gpui_kit::test]
+async fn dropping_a_folder_on_the_pc_pane_opens_it(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("dropdir");
+    let sub = pc.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("inner.dat"), b"x").unwrap();
+    let (handle, view) = open(cx, &image, &pc);
+    // A file is refused with a message.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        drop_external(window, "pc-drop", vec![pc.join("hello.txt")], cx);
+    })
+    .unwrap();
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.starts_with("Only a folder"), "{status}");
+    // A folder is opened.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        drop_external(window, "pc-drop", vec![sub.clone()], cx);
+    })
+    .unwrap();
+    assert_eq!(view.read_with(cx, |v, _| v.pc_entry_count()), 1);
+    assert_eq!(files_in(&image), vec!["on_pece.dat"], "nothing is written");
+}
+
+#[gpui_kit::test]
+async fn dropping_a_folder_on_the_pffs_pane_asks_then_writes_its_files(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("dropdirpffs");
+    let dir = pc.join("game");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("game.pex"), b"pex").unwrap();
+    std::fs::write(dir.join("game.dat"), b"dat").unwrap();
+    std::fs::write(dir.join("sub").join("skipped.dat"), b"no").unwrap();
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        drop_external(window, "pffs-drop", vec![dir.clone()], cx);
+    })
+    .unwrap();
+    assert!(cx.has_pending_prompt(), "a folder asks first");
+    cx.simulate_prompt_answer("Write");
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.try_find(("pffs-row", 2usize)).is_some()
+    })
+    .await;
+    // Listed by name, without the subfolder.
+    assert_eq!(files_in(&image), vec!["on_pece.dat", "game.dat", "game.pex"]);
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.contains("from game"), "{status}");
+}
+
+#[gpui_kit::test]
+async fn cancelling_a_folder_drop_writes_nothing(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("dropdircancel");
+    // Drag the folder from the PC pane (rows: sub, hello.txt).
+    std::fs::create_dir_all(pc.join("sub")).unwrap();
+    std::fs::write(pc.join("sub").join("a.dat"), b"a").unwrap();
+    let before = std::fs::read(&image).unwrap();
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(("pc-row", 0usize), "pffs-drop", cx);
+    })
+    .unwrap();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&image).unwrap(), before);
+}

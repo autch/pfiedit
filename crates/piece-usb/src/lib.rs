@@ -18,7 +18,9 @@ use std::time::Duration;
 use nusb::MaybeFuture;
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
 use piece_core::program::Program;
-use piece_core::{FLASH_TOP, Flash, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, update, update_sector};
+use piece_core::{
+    FLASH_TOP, Flash, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, rewrite_sector, update, update_sector,
+};
 
 pub const VENDOR_ID: u16 = 0x0e19;
 pub const PRODUCT_ID: u16 = 0x1000;
@@ -805,10 +807,12 @@ impl Piece {
     }
 
     /// Bring the PFFS area of the device to `data` (the contents of `pffs_top..pffs_end`), sector by sector.
-    /// Sectors that are already the same are not touched and blank sectors are not erased.
+    /// Sectors that are already the same are not touched and blank sectors are not erased, unless `force`
+    /// is set: then every sector is erased and written again.
     pub fn write_pffs_area(
         &mut self,
         data: &[u8],
+        force: bool,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<WearStats> {
         let si = self.sysinfo;
@@ -825,7 +829,11 @@ impl Piece {
         let result = (|| {
             for (i, chunk) in data.chunks(SECTOR_SIZE).enumerate() {
                 let addr = si.pffs_top + (i * SECTOR_SIZE) as u32;
-                wear.record(update_sector(self, addr, chunk)?);
+                wear.record(if force {
+                    rewrite_sector(self, addr, chunk)?
+                } else {
+                    update_sector(self, addr, chunk)?
+                });
                 progress((i + 1) * SECTOR_SIZE, len);
             }
             Ok::<_, Error>(())
@@ -840,14 +848,25 @@ impl Piece {
     /// the updater program `ku` (`ku.srf` of the P/ECE SDK).
     ///
     /// Only the span of sectors that differ from the device is sent, because `ku` erases every sector it
-    /// writes. Returns `None` when nothing differs. Otherwise `ku` is running when this returns: it asks
+    /// writes. Returns `None` when nothing differs. With `force`, the whole system area is sent even when it
+    /// is the same. Otherwise `ku` is running when this returns: it asks
     /// for the A button (or waits 10 seconds), writes the flash and, when the kernel was rewritten, resets
     /// the device, which then reconnects to USB.
-    pub fn start_system_update(&mut self, data: &[u8], ku: &Program) -> Result<Option<SystemUpdate>> {
-        let mut current = vec![0u8; data.len()];
-        self.read_mem(update::SYSTEM_TOP, &mut current)?;
-        let Some(span) = update::changed_span(&current, data) else {
-            return Ok(None);
+    pub fn start_system_update(
+        &mut self,
+        data: &[u8],
+        ku: &Program,
+        force: bool,
+    ) -> Result<Option<SystemUpdate>> {
+        let span = if force {
+            0..data.len()
+        } else {
+            let mut current = vec![0u8; data.len()];
+            self.read_mem(update::SYSTEM_TOP, &mut current)?;
+            let Some(span) = update::changed_span(&current, data) else {
+                return Ok(None);
+            };
+            span
         };
         let top = update::SYSTEM_TOP + span.start as u32;
         let image = update::pack_image(top, &data[span.clone()]);

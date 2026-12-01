@@ -105,6 +105,10 @@ enum Command {
         /// Write only the PFFS, not the system area
         #[arg(long, conflicts_with = "pffs")]
         pffs_only: bool,
+        /// Write even what is already the same as the image: every sector of the chosen parts is erased and
+        /// written again (this wears the flash; normally only the sectors that differ are written)
+        #[arg(long)]
+        force: bool,
         /// Use this updater (`ku.srf` or ELF) instead of the bundled ku (a rebuild of sysdev/ku of the SDK)
         #[arg(long, env = "PFIEDIT_KU", value_name = "KU")]
         ku: Option<PathBuf>,
@@ -211,6 +215,7 @@ fn run(cli: Cli) -> Result<()> {
             pffs_only,
             ku,
             yes,
+            force,
         } => {
             let parts = piece_usb::ImageParts {
                 system: !pffs_only,
@@ -219,7 +224,7 @@ fn run(cli: Cli) -> Result<()> {
             if cli.image.is_some() {
                 bail!("this command needs a real device (remove --image)");
             }
-            return write_pfi(cli.device.as_deref(), &pfi, parts, ku.as_deref(), yes);
+            return write_pfi(cli.device.as_deref(), &pfi, parts, force, ku.as_deref(), yes);
         }
         Command::Run { program, no_run } => {
             return run_program(cli.image.as_deref(), cli.device.as_deref(), &program, no_run);
@@ -535,6 +540,7 @@ fn write_pfi(
     device: Option<&str>,
     path: &Path,
     parts: piece_usb::ImageParts,
+    force: bool,
     ku: Option<&Path>,
     yes: bool,
 ) -> Result<()> {
@@ -578,12 +584,15 @@ fn write_pfi(
             }
         );
     }
+    if force {
+        println!("  --force: every sector of these parts is erased and written, even where it is the same");
+    }
     if !yes && !confirm("Write to the device?")? {
         bail!("cancelled");
     }
 
     if parts.pffs {
-        let wear = piece.write_pffs_area(image_pffs_area(&pfi), |done, total| {
+        let wear = piece.write_pffs_area(image_pffs_area(&pfi), force, |done, total| {
             eprint!("\rwriting the PFFS {:>4} / {} KiB", done / 1024, total / 1024);
         })?;
         eprintln!();
@@ -594,7 +603,7 @@ fn write_pfi(
     }
     if let Some(ku) = ku {
         let system = image_system_area(&pfi);
-        match piece.start_system_update(system, &ku)? {
+        match piece.start_system_update(system, &ku, force)? {
             None => println!("system area: same as the image, nothing written"),
             Some(u) => {
                 println!(

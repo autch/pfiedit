@@ -34,6 +34,9 @@ pub struct WriteImageDialog {
     plan: Option<Result<ImagePlan, String>>,
     system: bool,
     pffs: bool,
+    /// Write a part although it is the same as the device (offered only then).
+    force_system: bool,
+    force_pffs: bool,
     /// Reading the device or writing to it.
     working: bool,
     log: Vec<SharedString>,
@@ -59,6 +62,8 @@ impl WriteImageDialog {
             plan: None,
             system: true,
             pffs: false,
+            force_system: false,
+            force_pffs: false,
             working: false,
             log: Vec::new(),
             status: "Choose a PFI image to write.".into(),
@@ -93,7 +98,7 @@ impl WriteImageDialog {
             image_info: "BIOS v1.29 (2005.05.07), 512 KiB flash, 10 files".into(),
             device_info: "USB 2-1.1, BIOS v1.20".into(),
             system: Ok(Some(0xc0_2000..0xc2_8000)),
-            pffs: Ok((12, 88)),
+            pffs: Ok((0, 88)),
         };
         {
             view.update(cx, |d, cx| {
@@ -103,7 +108,7 @@ impl WriteImageDialog {
                     "  image:  BIOS v1.29 (2005.05.07), 512 KiB flash, 10 files",
                     "  device: USB 2-1.1, BIOS v1.20",
                     "  system area: 0xc02000-0xc27fff differs (38 sectors, rewritten by ku)",
-                    "  PFFS: 12 of 88 sectors differ; every file is replaced",
+                    "  PFFS: same as the device (88 sectors), nothing to write",
                     "Writing started",
                     "Comparing the system area with the device",
                     "ku is running: it rewrites 0xc02000-0xc27fff (38 sectors, 103504 byte image)",
@@ -173,6 +178,8 @@ impl WriteImageDialog {
                         this.log(format!("  PFFS: {}", pffs_text(&p.pffs)));
                         this.system = matches!(p.system, Ok(Some(_)));
                         this.pffs = false;
+                        this.force_system = false;
+                        this.force_pffs = false;
                         this.status = "Choose what to write, then press Write.".into();
                     }
                     Err(e) => {
@@ -195,23 +202,43 @@ impl WriteImageDialog {
         }
     }
 
+    /// The parts to write whole although they are the same as the device.
+    fn forced(&self) -> ImageParts {
+        ImageParts {
+            system: self.system && self.force_system,
+            pffs: self.pffs && self.force_pffs,
+        }
+    }
+
     fn can_write(&self) -> bool {
         let Some(Ok(plan)) = &self.plan else {
             return false;
         };
+        // A part that is the same as the device is written only when forced.
+        let system = self.system && (matches!(plan.system, Ok(Some(_))) || self.force_system);
+        let pffs = self.pffs && (matches!(plan.pffs, Ok((n, _)) if n > 0) || self.force_pffs);
         !self.working
-            && (self.system || self.pffs)
+            && (system || pffs)
             && (!self.system || plan.system.is_ok())
             && (!self.pffs || plan.pffs.is_ok())
     }
 
     fn confirm_and_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let forced = self.forced();
         let mut what = Vec::new();
         if self.system {
-            what.push("the system area (kernel and fonts)");
+            what.push(if forced.system {
+                "the whole system area (kernel and fonts), although it is the same"
+            } else {
+                "the system area (kernel and fonts)"
+            });
         }
         if self.pffs {
-            what.push("the PFFS (every file on the P/ECE is replaced)");
+            what.push(if forced.pffs {
+                "the PFFS, erasing and writing every sector although it is the same"
+            } else {
+                "the PFFS (every file on the P/ECE is replaced)"
+            });
         }
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -235,6 +262,7 @@ impl WriteImageDialog {
             return;
         }
         let parts = self.parts();
+        let forced = self.forced();
         self.working = true;
         self.log("Writing started");
         self.status = "Writing…".into();
@@ -248,7 +276,7 @@ impl WriteImageDialog {
         let ku = self.ku.clone();
         let task = cx.background_executor().spawn(async move {
             let mut slot = shared.lock().unwrap();
-            backend::write_image(&mut slot, &image, parts, ku.as_deref(), |p| {
+            backend::write_image(&mut slot, &image, parts, forced, ku.as_deref(), |p| {
                 let mut f = feed.lock().unwrap();
                 match p {
                     WriteProgress::Log(line) => f.log.push(line),
@@ -381,6 +409,9 @@ impl Render for WriteImageDialog {
             .unwrap_or_else(|| "(none)".into());
         let system_ok = plan.is_some_and(|p| p.system.is_ok());
         let pffs_ok = plan.is_some_and(|p| p.pffs.is_ok());
+        // "Same as the device" is the only case where writing anyway is offered; a layout mismatch is final.
+        let system_same = plan.is_some_and(|p| matches!(p.system, Ok(None)));
+        let pffs_same = plan.is_some_and(|p| matches!(p.pffs, Ok((0, _))));
 
         div()
             .flex()
@@ -434,9 +465,29 @@ impl Render for WriteImageDialog {
                             .disabled(working || !system_ok)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.system = *checked;
+                                if !*checked {
+                                    this.force_system = false;
+                                }
                                 cx.notify();
                             })),
                     )
+                    .when(system_same, |d| {
+                        d.child(
+                            div().pl_6().child(
+                                Checkbox::new("force-system")
+                                    .label("Write anyway: send the whole system area to ku")
+                                    .checked(self.force_system)
+                                    .disabled(working)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.force_system = *checked;
+                                        if *checked {
+                                            this.system = true;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .child(
                         Checkbox::new("part-pffs")
                             .label(format!(
@@ -447,9 +498,29 @@ impl Render for WriteImageDialog {
                             .disabled(working || !pffs_ok)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.pffs = *checked;
+                                if !*checked {
+                                    this.force_pffs = false;
+                                }
                                 cx.notify();
                             })),
                     )
+                    .when(pffs_same, |d| {
+                        d.child(
+                            div().pl_6().child(
+                                Checkbox::new("force-pffs")
+                                    .label("Write anyway: erase and write every sector of the PFFS")
+                                    .checked(self.force_pffs)
+                                    .disabled(working)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.force_pffs = *checked;
+                                        if *checked {
+                                            this.pffs = true;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
                         "The PFFS is written first. The system area is written by ku: press A on the P/ECE \
                          when it asks; the P/ECE restarts when the kernel has been written and pfiedit reads \
@@ -459,7 +530,7 @@ impl Render for WriteImageDialog {
             .child(
                 div()
                     .id("write-log")
-                    .h(px(220.))
+                    .h(px(180.))
                     .overflow_y_scroll()
                     .track_scroll(&self.log_scroll)
                     .p_2()

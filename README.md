@@ -72,6 +72,7 @@ pfiedit -d 3-1.4 ls                     # choose one when several are connected 
 pfiedit write-pfi piece.pfi             # write the system area (kernel and fonts) of a PFI, like WinPKu
 pfiedit write-pfi piece.pfi --pffs      # ... and the PFFS too
 pfiedit write-pfi piece.pfi --pffs-only # only the PFFS
+pfiedit write-pfi piece.pfi --force     # rewrite every sector, even where the device is already the same
 ```
 
 A file set (`.pfs`, as used by WinISD) is a text file that lists the files of an application, one per line,
@@ -97,6 +98,8 @@ cargo run --release -p pfiedit-gui -- [piece.pfi] [--dir DIR]
 The window shows a folder of the PC on the left and the PFFS of a PFI image or a connected P/ECE on the right,
 with `.pex` titles and icons. Files are moved by drag and drop between the panes, from the OS file manager
 into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
+A folder dropped from the OS file manager onto the PC pane is opened there. A folder dropped onto the PFFS pane
+writes the files directly in it (not those in subfolders), after asking.
 Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
 
 The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
@@ -141,6 +144,10 @@ first two sectors is never written, so the device can always be recovered.
   device is sent, and nothing at all when the system area is already the same.
 - The **PFFS** is written with the kernel's flash commands, sector by sector, skipping sectors that are
   already the same. Every file on the device is replaced by the files of the image.
+
+To write a part that is already the same anyway, e.g. to refresh the flash, use `--force` (or *Write anyway*
+in the GUI, offered when a part is the same as the device): the whole system area is sent to `ku`, and every
+sector of the PFFS is erased and written again. This wears the flash, so it is never done by default.
 
 The image must have the same flash size and PFFS location as the device. The emergency kernel has no flash
 commands: with it, only the system area can be written (then write the PFFS after the normal kernel is back).

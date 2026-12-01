@@ -17,7 +17,8 @@ pub mod update;
 
 pub use error::{Error, Result};
 pub use flash::{
-    FLASH_TOP, Flash, SECTOR_SIZE, SectorUpdate, WearStats, sector_count, update_sector, update_sector_data,
+    FLASH_TOP, Flash, SECTOR_SIZE, SectorUpdate, WearStats, rewrite_sector, sector_count, update_sector,
+    update_sector_data,
 };
 pub use pffs::{
     Batch, DirEntry, FAT_END, FAT_FREE, FAT_INVALID, FAT_SYSTEM, FileEntry, MAX_DIR, MAX_FAT, MasterBlock,

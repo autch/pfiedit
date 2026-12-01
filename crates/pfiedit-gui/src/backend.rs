@@ -245,21 +245,51 @@ impl Report {
     }
 }
 
-/// Write PC files into the PFFS in one batch. File sets (`.pfs`) are replaced with the files they list,
-/// directories are skipped and names are fixed when needed.
-pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
-    let sets: Vec<String> = paths
-        .iter()
-        .filter(|p| fileset::is_file_set(p))
-        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .collect();
-    let paths = fileset::expand_file_sets(paths)?;
+/// PC files to write, gathered from what was dropped or chosen.
+pub struct PcFiles {
+    /// The files, in order. Files of a dropped folder and of a file set are listed one by one.
+    pub files: Vec<PathBuf>,
+    /// Names of the file sets (`.pfs`) that were replaced with the files they list.
+    pub sets: Vec<String>,
+    /// Names of the dropped folders.
+    pub folders: Vec<String>,
+}
+
+/// Gather the files to write: a folder gives the files directly in it (not those in subfolders, and not
+/// hidden ones; a `.pfs` in it is written as it is), a file set gives the files it lists.
+pub fn collect_pc_files(paths: &[PathBuf]) -> Result<PcFiles> {
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut out = PcFiles {
+        files: Vec::new(),
+        sets: Vec::new(),
+        folders: Vec::new(),
+    };
+    for path in paths {
+        if path.is_dir() {
+            out.files
+                .extend(list_dir(path)?.into_iter().filter(|e| !e.is_dir).map(|e| e.path));
+            out.folders.push(name(path));
+        } else if fileset::is_file_set(path) {
+            out.files
+                .extend(fileset::expand_file_sets(std::slice::from_ref(path))?);
+            out.sets.push(name(path));
+        } else {
+            out.files.push(path.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Write PC files into the PFFS in one batch, fixing names when needed.
+pub fn write_files(src: &mut Source, pc: &PcFiles) -> Result<Report> {
+    let paths = &pc.files;
     let mut jobs = Vec::new();
     let mut renamed = Vec::new();
-    for path in &paths {
-        if path.is_dir() {
-            continue;
-        }
+    for path in paths {
         let host = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -292,8 +322,9 @@ pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
     };
     src.save()?;
     let mut message = format!("Wrote {} file(s)", jobs.len());
-    if !sets.is_empty() {
-        message.push_str(&format!(" from {}", sets.join(", ")));
+    let from: Vec<&str> = pc.folders.iter().chain(&pc.sets).map(String::as_str).collect();
+    if !from.is_empty() {
+        message.push_str(&format!(" from {}", from.join(", ")));
     }
     if !renamed.is_empty() {
         message.push_str(&format!(" (renamed: {})", renamed.join(", ")));
@@ -399,11 +430,13 @@ pub enum WriteProgress {
 }
 
 /// Write `parts` of a PFI image to the connected device: first the PFFS (with the kernel's flash commands),
-/// then the system area with `ku`, waiting until ku has written it and the device is back.
+/// then the system area with `ku`, waiting until ku has written it and the device is back. The parts in
+/// `force` are written whole, even where they are already the same as the device.
 pub fn write_image(
     slot: &mut Option<Source>,
     image: &Path,
     parts: ImageParts,
+    force: ImageParts,
     ku: Option<&Path>,
     mut progress: impl FnMut(WriteProgress),
 ) -> Result<Report> {
@@ -425,15 +458,22 @@ pub fn write_image(
     let mut done = Vec::new();
     let mut wear = WearStats::default();
     if parts.pffs {
-        progress(Log("Writing the PFFS with the kernel's flash commands".into()));
-        wear = dev
-            .piece_mut()
-            .write_pffs_area(piece_usb::image_pffs_area(&pfi), |done, total| {
+        progress(Log(if force.pffs {
+            "Writing the PFFS with the kernel's flash commands: every sector is erased and written (forced)"
+                .into()
+        } else {
+            "Writing the PFFS with the kernel's flash commands".into()
+        }));
+        wear = dev.piece_mut().write_pffs_area(
+            piece_usb::image_pffs_area(&pfi),
+            force.pffs,
+            |done, total| {
                 progress(Status(
                     format!("Writing the PFFS… {} / {} KiB", done / 1024, total / 1024),
                     Some(done as f32 / total as f32),
                 ))
-            })?;
+            },
+        )?;
         progress(Log(format!(
             "PFFS written: sectors {} erased, {} programmed without erase, {} unchanged",
             wear.erased, wear.programmed_only, wear.unchanged
@@ -442,8 +482,12 @@ pub fn write_image(
     }
     if let Some(ku) = ku {
         let system = piece_usb::image_system_area(&pfi);
-        progress(Log("Comparing the system area with the device".into()));
-        match dev.piece_mut().start_system_update(system, &ku)? {
+        progress(Log(if force.system {
+            "Sending the whole system area to ku (forced)".into()
+        } else {
+            "Comparing the system area with the device".into()
+        }));
+        match dev.piece_mut().start_system_update(system, &ku, force.system)? {
             None => {
                 progress(Log("System area: same as the image, nothing written".into()));
                 done.push("system area (unchanged)");

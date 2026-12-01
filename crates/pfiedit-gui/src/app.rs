@@ -96,6 +96,9 @@ enum Pane {
 pub const PFFS_PANE_CONTEXT: &str = "PffsPane";
 const PC_PANE_CONTEXT: &str = "PcPane";
 
+/// How many file names a confirmation lists before "… and N more".
+const MAX_LISTED: usize = 20;
+
 const ROW_HEIGHT: f32 = 48.;
 const PC_ROW_HEIGHT: f32 = 26.;
 
@@ -488,28 +491,81 @@ impl PfiEditor {
         self.run("Reading", cx, |_| Ok(None));
     }
 
-    fn write_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.snapshot.is_none() {
-            self.status = "Open a PFI image or connect a P/ECE first.".into();
+    /// Write PC files, folders (the files in them) and file sets. A folder can hold many files, so its files
+    /// are counted and the user is asked first.
+    fn write_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        let pc = match backend::collect_pc_files(&paths) {
+            Ok(pc) => pc,
+            Err(e) => {
+                self.status = format!("Error: {e:#}").into();
+                cx.notify();
+                return;
+            }
+        };
+        if pc.files.is_empty() {
+            self.status = if pc.folders.is_empty() {
+                "No files to write.".into()
+            } else {
+                format!("No files in {}.", pc.folders.join(", ")).into()
+            };
             cx.notify();
             return;
         }
+        if pc.folders.is_empty() {
+            self.write_pc_files(pc, cx);
+            return;
+        }
+        let mut names: Vec<String> = pc
+            .files
+            .iter()
+            .take(MAX_LISTED)
+            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        if pc.files.len() > MAX_LISTED {
+            names.push(format!("… and {} more", pc.files.len() - MAX_LISTED));
+        }
+        let detail = format!(
+            "From {}: {}\n\nFiles in subfolders are not included. Files with the same name on the PFFS are replaced.",
+            pc.folders.join(", "),
+            names.join(", ")
+        );
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Write {} to the P/ECE?", plural(pc.files.len(), "file")),
+            Some(&detail),
+            &["Write", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| this.write_pc_files(pc, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn write_pc_files(&mut self, pc: backend::PcFiles, cx: &mut Context<Self>) {
         self.run("Writing", cx, move |slot| {
             let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
-            backend::write_files(src, &paths).map(Some)
+            backend::write_files(src, &pc).map(Some)
         });
     }
 
-    fn write_dialog(&mut self, cx: &mut Context<Self>) {
+    fn write_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some("Write to P/ECE".into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update(cx, |this, cx| this.write_paths(paths, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.write_paths(paths, window, cx))
+                .ok();
         })
         .detach();
     }
@@ -638,17 +694,23 @@ impl PfiEditor {
             .collect()
     }
 
-    fn write_selected_pc_files(&mut self, cx: &mut Context<Self>) {
+    /// Write the files and folders selected in the PC pane.
+    fn write_selected_pc_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit(cx) {
             return;
         }
-        let paths = self.selected_pc_files();
+        let paths: Vec<PathBuf> = self
+            .pc_selected
+            .iter()
+            .filter_map(|&i| self.pc_entries.get(i))
+            .map(|e| e.path.clone())
+            .collect();
         if paths.is_empty() {
             self.status = "Select the PC files to write first.".into();
             cx.notify();
             return;
         }
-        self.write_paths(paths, cx);
+        self.write_paths(paths, window, cx);
     }
 
     fn write_selected_pc_file_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -677,6 +739,22 @@ impl PfiEditor {
             self.set_pc_dir(dir.clone());
             cx.notify();
         }
+    }
+
+    /// A folder dropped from the OS file manager onto the PC pane is opened there. Anything else is refused:
+    /// files are written by dropping them onto the PFFS pane.
+    fn drop_on_pc_pane(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(Pane::Pc, window, cx);
+        match paths {
+            [dir] if dir.is_dir() => self.set_pc_dir(dir.clone()),
+            [_] => {
+                self.status = "Only a folder can be dropped here, to open it. To write files to the P/ECE, \
+                               drop them onto the right pane."
+                    .into()
+            }
+            _ => self.status = "Drop a single folder here to open it.".into(),
+        }
+        cx.notify();
     }
 
     fn pc_parent_folder(&mut self, cx: &mut Context<Self>) {
@@ -954,7 +1032,7 @@ impl PfiEditor {
                     .label("Write…")
                     .small()
                     .disabled(busy || !has_pffs)
-                    .on_click(cx.listener(|this, _, _, cx| this.write_dialog(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.write_dialog(window, cx))),
             )
             .child(
                 Button::new("extract")
@@ -1046,9 +1124,13 @@ impl PfiEditor {
                     .flex_1()
                     .overflow_hidden()
                     .drag_over::<DraggedPffsFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+                    .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(|this, files: &DraggedPffsFiles, _, cx| {
                         let dir = this.pc_dir.clone();
                         this.extract_names(files.0.clone(), dir, cx);
+                    }))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.drop_on_pc_pane(paths.paths(), window, cx)
                     }))
                     .child(
                         uniform_list(
@@ -1070,22 +1152,20 @@ impl PfiEditor {
         let selection_bg = self.selection_bg(Pane::Pc, cx);
         let theme = cx.theme();
         let selected = self.pc_selected.contains(&ix);
+        // Folders can be dragged too: their files are written after a confirmation.
         let dragged: Vec<PathBuf> = if selected {
             self.pc_selected
                 .iter()
                 .filter_map(|&i| self.pc_entries.get(i))
-                .filter(|e| !e.is_dir)
                 .map(|e| e.path.clone())
                 .collect()
-        } else if entry.is_dir {
-            Vec::new()
         } else {
             vec![entry.path.clone()]
         };
         let label: SharedString = if dragged.len() == 1 {
             entry.name.clone().into()
         } else {
-            format!("{} files", dragged.len()).into()
+            format!("{} items", dragged.len()).into()
         };
         let is_dir = entry.is_dir;
         let path = entry.path.clone();
@@ -1157,7 +1237,11 @@ impl PfiEditor {
         row.context_menu(move |menu, _, _| {
             menu.action_context(focus.clone())
                 .menu_with_disabled("Open", Box::new(OpenPcFolder), !(dirs == 1 && files == 0))
-                .menu_with_disabled("Write to P/ECE", Box::new(WritePcFiles), !can_write || files == 0)
+                .menu_with_disabled(
+                    "Write to P/ECE",
+                    Box::new(WritePcFiles),
+                    !can_write || files + dirs == 0,
+                )
                 .menu_with_disabled(
                     "Write to P/ECE As…",
                     Box::new(WritePcFileAs),
@@ -1231,11 +1315,11 @@ impl PfiEditor {
                     .overflow_hidden()
                     .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drop_target))
                     .drag_over::<DraggedPcFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        this.write_paths(paths.paths().to_vec(), cx)
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.write_paths(paths.paths().to_vec(), window, cx)
                     }))
-                    .on_drop(cx.listener(|this, files: &DraggedPcFiles, _, cx| {
-                        this.write_paths(files.0.clone(), cx)
+                    .on_drop(cx.listener(|this, files: &DraggedPcFiles, window, cx| {
+                        this.write_paths(files.0.clone(), window, cx)
                     }))
                     .child(body)
                     .when(has_list, |d| {
@@ -1439,9 +1523,9 @@ impl Render for PfiEditor {
             .on_action(
                 cx.listener(|this, _: &WriteImageToDevice, window, cx| this.open_write_dialog(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &WriteFiles, _, cx| {
+            .on_action(cx.listener(|this, _: &WriteFiles, window, cx| {
                 if this.can_edit(cx) {
-                    this.write_dialog(cx)
+                    this.write_dialog(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &WriteFileAs, window, cx| this.write_as_dialog(window, cx)))
@@ -1454,7 +1538,9 @@ impl Render for PfiEditor {
             .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
             .on_action(cx.listener(|this, _: &OpenPcFolder, _, cx| this.open_selected_pc_folder(cx)))
             .on_action(cx.listener(|this, _: &PcParentFolder, _, cx| this.pc_parent_folder(cx)))
-            .on_action(cx.listener(|this, _: &WritePcFiles, _, cx| this.write_selected_pc_files(cx)))
+            .on_action(
+                cx.listener(|this, _: &WritePcFiles, window, cx| this.write_selected_pc_files(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &WritePcFileAs, window, cx| this.write_selected_pc_file_as(window, cx)),
             )

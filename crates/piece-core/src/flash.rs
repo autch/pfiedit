@@ -110,6 +110,23 @@ pub fn update_sector_data<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u
     update(flash, addr, data, false)
 }
 
+/// Erase the sector at `addr` (sector-aligned) and program `data` into it, even when it already holds the
+/// same contents. This wears the flash: use it only when asked to rewrite on purpose.
+pub fn rewrite_sector<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8]) -> Result<SectorUpdate> {
+    if addr.wrapping_sub(FLASH_TOP) as usize % SECTOR_SIZE != 0 {
+        return Err(Error::Unaligned(addr));
+    }
+    if data.len() > SECTOR_SIZE {
+        return Err(Error::SectorOverflow(data.len()));
+    }
+    flash.erase_sector(addr)?;
+    let end = data.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
+    if end > 0 {
+        flash.program(addr, &data[..end])?;
+    }
+    Ok(SectorUpdate::ErasedAndProgrammed)
+}
+
 fn update<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8], exact: bool) -> Result<SectorUpdate> {
     if addr.wrapping_sub(FLASH_TOP) as usize % SECTOR_SIZE != 0 {
         return Err(Error::Unaligned(addr));
