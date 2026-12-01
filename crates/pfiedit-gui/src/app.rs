@@ -21,10 +21,11 @@ use piece_core::{MAX_DIR, Problem, sector_count};
 use piece_usb::DeviceEntry;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
+use crate::capture_dialog::CaptureDialog;
 use crate::menus::{
-    About, CheckPffs, CloseSource, Connect, CopyToPc, DeleteFiles, FormatPffs, NewWindow, OpenImage,
-    OpenPcFolder, PcParentFolder, Refresh, RenameFile, ShowInfo, WriteFileAs, WriteFiles, WriteImageToDevice,
-    WritePcFileAs, WritePcFiles,
+    About, CaptureScreen, CheckPffs, CloseSource, Connect, CopyToPc, DeleteFiles, FormatPffs, NewImage,
+    NewWindow, OpenImage, OpenPcFolder, PcParentFolder, Refresh, RenameFile, RunPcProgram, RunProgram,
+    SaveFlashAsPfi, ShowInfo, WriteFileAs, WriteFiles, WriteImageToDevice, WritePcFileAs, WritePcFiles,
 };
 use crate::name_dialog::{NameDialog, NamePurpose};
 use crate::write_dialog::WriteImageDialog;
@@ -100,7 +101,8 @@ const PC_PANE_CONTEXT: &str = "PcPane";
 const MAX_LISTED: usize = 20;
 
 const ROW_HEIGHT: f32 = 48.;
-const PC_ROW_HEIGHT: f32 = 26.;
+/// Tall enough for the 32x32 icon of a .pex at its own size.
+const PC_ROW_HEIGHT: f32 = 36.;
 
 impl PfiEditor {
     pub fn new(opts: StartOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -146,6 +148,17 @@ impl PfiEditor {
     #[cfg(feature = "screenshot")]
     pub fn pc_entry_count(&self) -> usize {
         self.pc_entries.len()
+    }
+
+    /// Open the capture dialog as the menu does, but also without a device (it then reports the error).
+    #[cfg(all(test, feature = "screenshot"))]
+    pub fn open_capture_dialog_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        CaptureDialog::open(&cx.entity(), self.shared.clone(), self.pc_dir.clone(), window, cx);
+    }
+
+    #[cfg(all(test, feature = "screenshot"))]
+    pub fn is_open(&self) -> bool {
+        self.snapshot.is_some()
     }
 
     #[cfg(all(test, feature = "screenshot"))]
@@ -409,6 +422,12 @@ impl PfiEditor {
         WriteImageDialog::open_sample(&cx.entity(), window, cx);
     }
 
+    /// Open the capture dialog with a made-up screen, for screenshots.
+    #[cfg(feature = "screenshot")]
+    pub fn open_sample_capture_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        CaptureDialog::open_sample(&cx.entity(), window, cx);
+    }
+
     /// Mark the source as used by a dialog, so that the main window does not start operations meanwhile.
     pub(crate) fn begin_external(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy {
@@ -418,6 +437,166 @@ impl PfiEditor {
         self.status = "Working in a dialog…".into();
         cx.notify();
         true
+    }
+
+    /// The dialog is done with the source and changed nothing: the listing need not be read again.
+    pub(crate) fn end_external_quietly(&mut self, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.status = "Ready".into();
+        cx.notify();
+    }
+
+    /// Whether a device is connected and free, or why not (shown in the status bar).
+    fn device_ready(&mut self, cx: &mut Context<Self>) -> bool {
+        let why = match &self.snapshot {
+            _ if self.busy => Some("Wait until the current operation has finished."),
+            Some(s) if s.is_device => None,
+            _ => Some("Connect a P/ECE first (Device → Connect…)."),
+        };
+        if let Some(why) = why {
+            self.status = why.into();
+            cx.notify();
+        }
+        why.is_none()
+    }
+
+    /// Read the whole flash of the device into a PFI image chosen by the user.
+    fn save_flash_as_pfi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.device_ready(cx) {
+            return;
+        }
+        let path = cx.prompt_for_new_path(&self.pc_dir, Some("piece.pfi"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = path.await else { return };
+            this.update(cx, |this, cx| {
+                let live = this.live_status.clone();
+                this.run("Reading the flash", cx, move |slot| {
+                    backend::rip(slot, &path, |done, total| {
+                        *live.lock().unwrap() = Some(format!(
+                            "Reading the flash… {} / {} KiB",
+                            done / 1024,
+                            total / 1024
+                        ));
+                    })
+                    .map(Some)
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Choose a program (.srf or ELF) and run it on the device.
+    fn run_program_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.device_ready(cx) {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Run on the P/ECE".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| this.run_program(path, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn run_program(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.device_ready(cx) {
+            return;
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.run(&format!("Transferring {name}"), cx, move |slot| {
+            backend::run_program(slot, &path, true).map(Some)
+        });
+    }
+
+    /// Run the program selected in the PC pane.
+    fn run_selected_pc_program(&mut self, cx: &mut Context<Self>) {
+        let files = self.selected_pc_files();
+        match files.as_slice() {
+            [path] if backend::is_program(path) => self.run_program(path.clone(), cx),
+            _ => {
+                self.status = "Select one program (.srf or .elf) to run.".into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn capture_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.device_ready(cx) {
+            return;
+        }
+        CaptureDialog::open(&cx.entity(), self.shared.clone(), self.pc_dir.clone(), window, cx);
+    }
+
+    /// Create a PFI image from all.bin: choose the file, the flash size and where to save the image.
+    fn new_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose all.bin".into()),
+        });
+        let dir = self.pc_dir.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(all_bin) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Info,
+                    "Flash size of the new image?",
+                    Some(
+                        "512 KiB is the flash of the P/ECE as sold; 2 MiB is for P/ECEs with a larger flash.",
+                    ),
+                    &["512 KiB", "2 MiB", "Cancel"],
+                    cx,
+                )
+            }) else {
+                return;
+            };
+            let size = match answer.await {
+                Ok(0) => piece_core::FlashSize::K512,
+                Ok(1) => piece_core::FlashSize::M2,
+                _ => return,
+            };
+            let Ok(path) = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some("piece.pfi"))) else {
+                return;
+            };
+            let Ok(Ok(Some(out))) = path.await else { return };
+            this.update(cx, |this, cx| {
+                this.run("Creating the image", cx, move |slot| {
+                    let mut message = backend::make_pfi(&all_bin, size, &out)?;
+                    // Open it, unless the window already shows something.
+                    if slot.is_none() {
+                        *slot = Some(Source::open_image(&out)?);
+                    } else {
+                        message.push_str("; open it with File → Open PFI Image…");
+                    }
+                    Ok(Some(Report {
+                        message,
+                        wear: Default::default(),
+                    }))
+                })
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The dialog is done with the source: show its result and read the listing again.
@@ -983,7 +1162,6 @@ impl PfiEditor {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.snapshot.is_some();
         let has_pffs = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
-        let is_device = self.snapshot.as_ref().is_some_and(|s| s.is_device);
         let busy = self.busy;
         div()
             .flex()
@@ -1015,15 +1193,6 @@ impl PfiEditor {
                     .small()
                     .disabled(busy || !open)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
-            .child(
-                Button::new("write-image")
-                    .icon(Icon::new(IconName::Upload))
-                    .label("PFI → P/ECE…")
-                    .small()
-                    .tooltip("Write a PFI image to the P/ECE (system area and/or PFFS)")
-                    .disabled(busy || !is_device)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_write_dialog(window, cx))),
             )
             .child(div().w_4())
             .child(
@@ -1182,15 +1351,39 @@ impl PfiEditor {
             .text_sm()
             .when(selected, |d| d.bg(selection_bg))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+            .child(match &entry.icon_bmp {
+                Some(bmp) => img(Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp.to_vec())))
+                    .size(px(32.))
+                    .flex_none()
+                    .into_any_element(),
+                None => div()
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(if is_dir {
+                            IconName::Folder
+                        } else {
+                            file_icon(&entry.name.to_lowercase())
+                        })
+                        .small(),
+                    )
+                    .into_any_element(),
+            })
             .child(
-                Icon::new(if is_dir {
-                    IconName::Folder
-                } else {
-                    file_icon(&entry.name.to_lowercase())
-                })
-                .small(),
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(div().flex_none().child(entry.name.clone()))
+                    // The title of a .pex, as on the PFFS side.
+                    .when_some(entry.title.clone(), |d, t| {
+                        d.child(div().truncate().text_color(theme.muted_foreground).child(t))
+                    }),
             )
-            .child(div().flex_1().truncate().child(entry.name.clone()))
             .child(div().text_color(theme.muted_foreground).child(if is_dir {
                 String::new()
             } else {
@@ -1233,6 +1426,16 @@ impl PfiEditor {
         };
         let can_write = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none()) && !self.busy;
         let has_parent = self.pc_dir.parent().is_some();
+        // Running needs a device and exactly one program: the row clicked, or the one selected program.
+        let can_run = self.snapshot.as_ref().is_some_and(|s| s.is_device)
+            && !self.busy
+            && files == 1
+            && dirs == 0
+            && (if selected {
+                self.selected_pc_files().iter().all(|p| backend::is_program(p))
+            } else {
+                backend::is_program(&entry.path)
+            });
         let focus = self.pc_focus.clone();
         row.context_menu(move |menu, _, _| {
             menu.action_context(focus.clone())
@@ -1247,6 +1450,7 @@ impl PfiEditor {
                     Box::new(WritePcFileAs),
                     !can_write || files != 1 || dirs != 0,
                 )
+                .menu_with_disabled("Run on the P/ECE", Box::new(RunPcProgram), !can_run)
                 .separator()
                 .menu_with_disabled("Parent Folder", Box::new(PcParentFolder), !has_parent)
                 .menu("Refresh", Box::new(Refresh))
@@ -1536,6 +1740,11 @@ impl Render for PfiEditor {
             .on_action(cx.listener(|this, _: &CheckPffs, window, cx| this.check_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &FormatPffs, window, cx| this.format_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
+            .on_action(cx.listener(|this, _: &NewImage, window, cx| this.new_image(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveFlashAsPfi, window, cx| this.save_flash_as_pfi(window, cx)))
+            .on_action(cx.listener(|this, _: &RunProgram, _, cx| this.run_program_dialog(cx)))
+            .on_action(cx.listener(|this, _: &RunPcProgram, _, cx| this.run_selected_pc_program(cx)))
+            .on_action(cx.listener(|this, _: &CaptureScreen, window, cx| this.capture_screen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenPcFolder, _, cx| this.open_selected_pc_folder(cx)))
             .on_action(cx.listener(|this, _: &PcParentFolder, _, cx| this.pc_parent_folder(cx)))
             .on_action(

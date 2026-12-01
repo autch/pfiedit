@@ -201,25 +201,45 @@ pub fn snapshot(src: &mut Source) -> Snapshot {
     snap.capacity_sectors = pffs.capacity_sectors();
     snap.free_entries = pffs.free_entries();
     for f in pffs.files() {
-        let info = f
+        let (title, icon_bmp) = f
             .name
             .ends_with(".pex")
             .then(|| pffs.read_file_head(&f.name, SECTOR_SIZE).ok())
             .flatten()
-            .and_then(|head| PexInfo::parse(&head).ok());
+            .map(|head| pex_title_and_icon(&head))
+            .unwrap_or_default();
         snap.files.push(FileRow {
-            title: info.as_ref().and_then(|i| i.title.clone()),
-            icon_bmp: info.as_ref().and_then(|i| i.icon.as_ref()).map(|icon| {
-                Arc::new(gray_bmp(
-                    &upscale(&icon.to_gray8(), ICON_SIZE, ICON_SCALE),
-                    ICON_SIZE * ICON_SCALE,
-                ))
-            }),
+            title,
+            icon_bmp,
             name: f.name,
             size: f.size,
         });
     }
     snap
+}
+
+/// The title and the icon (as a BMP) of a .pex, from the beginning of the file.
+fn pex_title_and_icon(head: &[u8]) -> (Option<String>, Option<Arc<Vec<u8>>>) {
+    let Ok(info) = PexInfo::parse(head) else {
+        return (None, None);
+    };
+    let icon = info.icon.as_ref().map(|icon| {
+        Arc::new(gray_bmp(
+            &upscale(&icon.to_gray8(), ICON_SIZE, ICON_SCALE),
+            ICON_SIZE * ICON_SCALE,
+        ))
+    });
+    (info.title, icon)
+}
+
+/// Read the beginning of a PC file (enough for the header, title and icon of a .pex).
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut head = Vec::with_capacity(SECTOR_SIZE);
+    std::fs::File::open(path)?
+        .take(SECTOR_SIZE as u64)
+        .read_to_end(&mut head)?;
+    Ok(head)
 }
 
 /// Result of an operation, shown in the status bar.
@@ -638,6 +658,99 @@ pub fn format(src: &mut Source) -> Result<Report> {
     })
 }
 
+/// The connected device, or an error when a PFI image (or nothing) is open.
+fn device(slot: &mut Option<Source>) -> Result<&mut Piece> {
+    match slot.as_mut() {
+        Some(Source::Device(d)) => Ok(d.piece_mut()),
+        _ => bail!("connect a P/ECE first"),
+    }
+}
+
+/// Read the whole flash of the device into a new PFI image (`pfiedit rip`).
+pub fn rip(slot: &mut Option<Source>, out: &Path, mut progress: impl FnMut(usize, usize)) -> Result<Report> {
+    let piece = device(slot)?;
+    let si = *piece.sysinfo();
+    si.validate()
+        .context("cannot determine the flash size from the SYSTEMINFO of this device")?;
+    let data = piece.read_flash(&mut progress)?;
+    let mut pfi = PfiImage::from_flash_contents(si, data)?;
+    pfi.save(out)
+        .with_context(|| format!("cannot save {}", out.display()))?;
+    Ok(Report {
+        message: format!(
+            "Saved the flash ({} KiB) as {}",
+            si.flash_size() / 1024,
+            out.display()
+        ),
+        wear: WearStats::default(),
+    })
+}
+
+/// Transfer a program (.srf or ELF) to the device and start it unless `run` is false (`pfiedit run`).
+pub fn run_program(slot: &mut Option<Source>, path: &Path, run: bool) -> Result<Report> {
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let prog = Program::parse(&data).with_context(|| format!("cannot load {}", path.display()))?;
+    device(slot)?.load_program(&prog, run)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Report {
+        message: format!(
+            "Transferred {name} ({}, {} bytes){}",
+            prog.format,
+            prog.len(),
+            if run { " and started it" } else { "" }
+        ),
+        wear: WearStats::default(),
+    })
+}
+
+/// Whether a PC file looks like a program that [`run_program`] can transfer.
+pub fn is_program(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("srf") || e.eq_ignore_ascii_case("elf"))
+}
+
+/// Capture the screen of the device: the level (0-3, 0 is white) of each dot.
+pub fn capture(slot: &mut Option<Source>) -> Result<Vec<u8>> {
+    Ok(device(slot)?.capture_lcd()?)
+}
+
+/// Encode a screen capture as a grayscale PNG, each dot enlarged to `scale` x `scale` pixels.
+pub fn lcd_png(levels: &[u8], scale: usize) -> Result<Vec<u8>> {
+    let (w, h) = (piece_usb::LCD_WIDTH, piece_usb::LCD_HEIGHT);
+    let gray: Vec<u8> = (0..w * scale * h * scale)
+        .map(|i| {
+            let (x, y) = (i % (w * scale) / scale, i / (w * scale) / scale);
+            255 - (levels[y * w + x] & 3) * 85
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, (w * scale) as u32, (h * scale) as u32);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(&gray)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+/// Create a PFI image from `all.bin` (`pfiedit mkpfi`). An image without a PFFS gets an empty one, so that
+/// files can be put into it right away.
+pub fn make_pfi(all_bin: &Path, size: piece_core::FlashSize, out: &Path) -> Result<String> {
+    let bin = std::fs::read(all_bin).with_context(|| format!("cannot read {}", all_bin.display()))?;
+    let mut pfi = PfiImage::from_all_bin(&bin, size)?;
+    let pffs = match Pffs::open(&mut pfi) {
+        Ok(p) => format!("{} files from all.bin", p.files().len()),
+        Err(piece_core::Error::NotFormatted) => {
+            let p = Pffs::format(&mut pfi)?;
+            format!("an empty PFFS, {} sectors free", p.free_sectors())
+        }
+        Err(e) => return Err(e.into()),
+    };
+    pfi.save(out)
+        .with_context(|| format!("cannot save {}", out.display()))?;
+    Ok(format!("Created {} ({pffs})", out.display()))
+}
+
 /// Icons are enlarged with nearest-neighbour sampling so that they stay sharp on HiDPI displays.
 const ICON_SCALE: usize = 2;
 
@@ -683,6 +796,10 @@ pub struct PcEntry {
     pub path: PathBuf,
     pub is_dir: bool,
     pub size: u64,
+    /// Title of a .pex.
+    pub title: Option<String>,
+    /// Icon of a .pex as a BMP.
+    pub icon_bmp: Option<Arc<Vec<u8>>>,
 }
 
 /// List a PC directory: directories first, then files, each sorted by name. Hidden entries are skipped.
@@ -697,11 +814,22 @@ pub fn list_dir(dir: &Path) -> Result<Vec<PcEntry>> {
         let Ok(meta) = std::fs::metadata(e.path()) else {
             continue;
         };
+        let path = e.path();
+        // Only the first sector of a .pex is read, for its title and icon.
+        let (title, icon_bmp) = if meta.is_file() && name.to_lowercase().ends_with(".pex") {
+            read_head(&path)
+                .map(|head| pex_title_and_icon(&head))
+                .unwrap_or_default()
+        } else {
+            (None, None)
+        };
         out.push(PcEntry {
             name,
-            path: e.path(),
+            path,
             is_dir: meta.is_dir(),
             size: meta.len(),
+            title,
+            icon_bmp,
         });
     }
     out.sort_by(|a, b| {
@@ -723,6 +851,20 @@ mod tests {
             upscale(&g, 2, 2),
             [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]
         );
+    }
+
+    #[test]
+    fn lcd_png_is_enlarged_grayscale() {
+        let mut levels = vec![0u8; piece_usb::LCD_WIDTH * piece_usb::LCD_HEIGHT];
+        levels[0] = 3; // black dot at the top left
+        let png = lcd_png(&levels, 2).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (256, 176));
+        assert_eq!(info.color_type, png::ColorType::Grayscale);
+        assert_eq!(&buf[..3], &[0, 0, 255]);
+        assert_eq!(buf[256], 0, "the dot is 2 pixels high");
     }
 
     #[test]

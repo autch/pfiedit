@@ -107,6 +107,11 @@ The other operations of the command line are in the menus. *PFFS* has *Write Fil
 *Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
 is active (its header is underlined); F2 and Delete work only while the PFFS pane is active.
 
+*Device* has *Run Program…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
+click menu), *Capture Screen…* (`capture`; shows the screen and saves it as a PNG), *Save Flash as PFI Image…*
+(`rip`) and *Write PFI Image to the P/ECE…* (`write-pfi`). *File → New PFI Image from all.bin…* (`mkpfi`)
+asks for the flash size and gives an image without a PFFS an empty one.
+
 Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
 USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
 image and a device. A device open in one window is not offered in the others.
@@ -125,7 +130,7 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
-`rename` or `check`, or the menu of a right click: `pc-menu` or `pffs-menu`.
+`rename`, `check` or `capture` (with a made-up screen), or the menu of a right click: `pc-menu` or `pffs-menu`.
 
 ### Writing a PFI image to a device
 

@@ -402,3 +402,77 @@ async fn cancelling_a_folder_drop_writes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(std::fs::read(&image).unwrap(), before);
 }
+
+#[gpui_kit::test]
+async fn a_new_image_is_created_from_all_bin_and_opened(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("pfiedit-ui-mkpfi-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut all = vec![0u8; 64];
+    all[8..28].copy_from_slice(b"Piece Kernel Program");
+    let all_bin = root.join("all.bin");
+    std::fs::write(&all_bin, &all).unwrap();
+    let out = root.join("new.pfi");
+
+    let start = StartOptions {
+        image: None,
+        dir: Some(root.clone()),
+        ku: None,
+    };
+    cx.update(gpui_kit::init);
+    cx.update(crate::menus::install);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            crate::window_options(size(px(960.), px(600.)), false),
+            cx,
+            move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
+        )
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(crate::menus::NewImage), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![all_bin.clone()]));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("512 KiB");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Created")
+    })
+    .await;
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.contains("an empty PFFS"), "{status}");
+    assert!(files_in(&out).is_empty());
+    assert_eq!(PfiImage::load(&out).unwrap().data().len(), 512 << 10);
+    // The new image is open in the window.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("pffs-drop").is_some());
+    })
+    .unwrap();
+    assert!(view.read_with(cx, |v, _| v.is_open()));
+}
+
+#[gpui_kit::test]
+async fn the_capture_dialog_opens_from_an_action(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (image, pc) = fixture("capture");
+    let (handle, view) = open(cx, &image, &pc);
+    // Opened inside an update of the editor, as a menu action is: this used to panic.
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.open_capture_dialog_for_test(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    // Without a device the capture fails, and the editor is free again.
+    assert_eq!(view.read_with(cx, |v, _| v.status_text()), "Ready");
+}

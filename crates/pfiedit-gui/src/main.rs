@@ -6,6 +6,7 @@
 mod app;
 mod assets;
 mod backend;
+mod capture_dialog;
 mod menus;
 mod name_dialog;
 #[cfg(feature = "screenshot")]

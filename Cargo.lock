@@ -5375,6 +5375,7 @@ dependencies = [
  "gpui-kit",
  "piece-core",
  "piece-usb",
+ "png",
 ]
 
 [[package]]

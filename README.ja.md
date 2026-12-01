@@ -105,6 +105,11 @@ OS のファイルマネージャから PC ペインにフォルダをドロッ�
 *Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
 最後にクリックしたペインがアクティブになり、見出しに下線が付きます。F2 と Delete キーは、PFFS ペインがアクティブなときだけ働きます。
 
+*Device* メニューには *Run Program…*（`run`。PC ペインの `.srf` と `.elf` は右クリックの *Run on the P/ECE* でも可）、
+*Capture Screen…*（`capture`。画面を表示し、PNG で保存）、*Save Flash as PFI Image…*（`rip`）、
+*Write PFI Image to the P/ECE…*（`write-pfi`）があります。*File → New PFI Image from all.bin…*（`mkpfi`）は
+フラッシュのサイズを尋ね、all.bin に PFFS がなければ空の PFFS を作ります。
+
 ウィンドウ 1 つにつき、PFI イメージか実機を 1 つ開きます。P/ECE を複数台つないでいると、
 *Connect P/ECE* でどの USB の位置のものを使うかを尋ねます。*+* ボタンで別のウィンドウを開けるので、
 2 台目の P/ECE や、イメージと実機の間のコピーに使えます。あるウィンドウで開いている実機は、
@@ -124,7 +129,7 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` を付けると、スクリーンショットの前にダイアログを開きます。値は `write`（見本の計画つき）、
-`info`、`rename`、`check`、または右クリックのメニューの `pc-menu`、`pffs-menu` です。
+`info`、`rename`、`check`、`capture`（見本の画面つき）、または右クリックのメニューの `pc-menu`、`pffs-menu` です。
 
 ### PFI イメージを実機へ書き込む
 

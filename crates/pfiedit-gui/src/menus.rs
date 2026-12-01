@@ -10,12 +10,16 @@ actions!(
     pfiedit,
     [
         OpenImage,
+        NewImage,
         CloseSource,
         NewWindow,
         Quit,
         Refresh,
         Connect,
         WriteImageToDevice,
+        SaveFlashAsPfi,
+        RunProgram,
+        CaptureScreen,
         WriteFiles,
         WriteFileAs,
         CopyToPc,
@@ -29,7 +33,8 @@ actions!(
         OpenPcFolder,
         PcParentFolder,
         WritePcFiles,
-        WritePcFileAs
+        WritePcFileAs,
+        RunPcProgram
     ]
 );
 
@@ -37,6 +42,7 @@ fn menus() -> Vec<Menu> {
     vec![
         Menu::new("File").items([
             MenuItem::action("Open PFI Image…", OpenImage),
+            MenuItem::action("New PFI Image from all.bin…", NewImage),
             MenuItem::action("Close", CloseSource),
             MenuItem::separator(),
             MenuItem::action("New Window", NewWindow),
@@ -57,6 +63,10 @@ fn menus() -> Vec<Menu> {
         Menu::new("Device").items([
             MenuItem::action("Connect…", Connect),
             MenuItem::separator(),
+            MenuItem::action("Run Program…", RunProgram),
+            MenuItem::action("Capture Screen…", CaptureScreen),
+            MenuItem::separator(),
+            MenuItem::action("Save Flash as PFI Image…", SaveFlashAsPfi),
             MenuItem::action("Write PFI Image to the P/ECE…", WriteImageToDevice),
         ]),
         Menu::new("View").items([MenuItem::action("Refresh", Refresh)]),

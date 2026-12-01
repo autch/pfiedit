@@ -21,3 +21,4 @@ piece-core.workspace = true
 piece-usb.workspace = true
 anyhow.workspace = true
 gpui-kit.workspace = true
+png.workspace = true
