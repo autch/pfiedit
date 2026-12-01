@@ -175,3 +175,141 @@ async fn the_write_dialog_opens(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn renaming_takes_the_name_typed_in_the_dialog(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (image, pc) = fixture("rename");
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pffs-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle, "f2");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| assert!(window.has_active_dialog(cx)))
+        .unwrap();
+    // The field starts with the old name; replace it.
+    cx.simulate_keystrokes(
+        handle,
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+    );
+    cx.simulate_input(handle, "Bad Name");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle, "enter");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx), "an invalid name is not accepted")
+    })
+    .unwrap();
+    cx.simulate_keystrokes(
+        handle,
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+    );
+    cx.simulate_input(handle, "renamed.dat");
+    cx.simulate_keystrokes(handle, "enter");
+    cx.wait_for(handle, Duration::from_secs(5), |_, _| {
+        files_in(&image) == vec!["renamed.dat"]
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn formatting_asks_and_empties_the_pffs(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("format");
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(crate::menus::FormatPffs), cx);
+    })
+    .unwrap();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Format");
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Formatted")
+    })
+    .await;
+    assert!(files_in(&image).is_empty());
+}
+
+#[gpui_kit::test]
+async fn checking_shows_the_result(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (image, pc) = fixture("check");
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(crate::menus::CheckPffs), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Check:")
+    })
+    .await;
+    assert_eq!(
+        view.read_with(cx, |v, _| v.status_text()),
+        "Check: no problems found"
+    );
+    cx.update_window(handle, |_, window, cx| assert!(window.has_active_dialog(cx)))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+async fn the_pc_context_menu_writes_the_file(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("pcmenu");
+    let (handle, _) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(("pc-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some(), "the menu is open");
+        // Items: Open, Write to P/ECE, ...
+        window.click(1usize, cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.try_find(("pffs-row", 1usize)).is_some()
+    })
+    .await;
+    assert_eq!(files_in(&image), vec!["on_pece.dat", "hello.txt"]);
+}
+
+#[gpui_kit::test]
+async fn the_delete_key_acts_on_the_pffs_pane_only(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("activepane");
+    let (handle, _) = open(cx, &image, &pc);
+    // Select a PFFS file, then click in the PC pane: Delete must not offer to delete the PFFS file.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pffs-row", 0usize), cx);
+        window.click(("pc-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle, "delete");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "Delete in the PC pane does nothing");
+    // Back in the PFFS pane, Delete asks.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pffs-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle, "delete");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    assert_eq!(files_in(&image), vec!["on_pece.dat"]);
+}

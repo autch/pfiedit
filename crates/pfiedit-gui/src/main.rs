@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod backend;
 mod menus;
+mod name_dialog;
 #[cfg(feature = "screenshot")]
 mod screenshot;
 #[cfg(all(test, feature = "screenshot"))]

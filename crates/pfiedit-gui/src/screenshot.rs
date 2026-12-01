@@ -28,10 +28,28 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
             )
         })
         .context("cannot open an offscreen window")?;
-    // PFIEDIT_SCREENSHOT_DIALOG=write shows the write dialog with a made-up plan.
-    if std::env::var("PFIEDIT_SCREENSHOT_DIALOG").as_deref() == Ok("write") {
+    // PFIEDIT_SCREENSHOT_DIALOG opens a dialog: `write` (with a made-up plan), `info`, `rename` (of the first
+    // file) or `check`; or the menu of a right click: `pc-menu` (on the last PC entry) or `pffs-menu`.
+    if let Ok(which) = std::env::var("PFIEDIT_SCREENSHOT_DIALOG") {
         cx.update_window(handle, |_, window, cx| {
-            view.update(cx, |v, cx| v.open_sample_write_dialog(window, cx))
+            window.render_frame(cx);
+            match which.as_str() {
+                "write" => view.update(cx, |v, cx| v.open_sample_write_dialog(window, cx)),
+                "info" => window.dispatch_action(Box::new(crate::menus::ShowInfo), cx),
+                "check" => window.dispatch_action(Box::new(crate::menus::CheckPffs), cx),
+                "rename" => {
+                    window.click(("pffs-row", 0usize), cx);
+                    window.dispatch_action(Box::new(crate::menus::RenameFile), cx);
+                }
+                "pc-menu" => {
+                    let last = view.read(cx).pc_entry_count().saturating_sub(1);
+                    window.right_click(("pc-row", last), cx);
+                }
+                "pffs-menu" => window.right_click(("pffs-row", 0usize), cx),
+                other => {
+                    eprintln!("unknown dialog {other:?} (write, info, rename, check, pc-menu, pffs-menu)")
+                }
+            }
         })
         .context("cannot open the dialog")?;
     }

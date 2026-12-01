@@ -152,6 +152,8 @@ pub struct Snapshot {
     pub is_device: bool,
     /// USB location of an open device.
     pub location: Option<String>,
+    /// Path of an open PFI image.
+    pub path: Option<PathBuf>,
     pub sysinfo: SystemInfo,
     pub files: Vec<FileRow>,
     pub free_sectors: usize,
@@ -166,11 +168,16 @@ pub fn snapshot(src: &mut Source) -> Snapshot {
     let description = src.describe();
     let is_device = src.is_device();
     let location = src.location();
+    let path = match src {
+        Source::Image { path, .. } => Some(path.clone()),
+        Source::Device(_) => None,
+    };
     let sysinfo = *src.flash().sysinfo();
     let mut snap = Snapshot {
         description,
         is_device,
         location,
+        path,
         sysinfo,
         files: Vec::new(),
         free_sectors: 0,
@@ -529,6 +536,60 @@ pub fn delete(src: &mut Source, names: &[String]) -> Result<Report> {
     src.save()?;
     Ok(Report {
         message: format!("Deleted {} file(s)", names.len()),
+        wear,
+    })
+}
+
+/// Write one PC file under the given PFFS name, replacing a file with that name. A file set is written as
+/// it is, not expanded.
+pub fn write_file_as(src: &mut Source, path: &Path, name: &str) -> Result<Report> {
+    validate_name(name).with_context(|| format!("{name}: not a valid PFFS name"))?;
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let wear = {
+        let mut pffs = Pffs::open(src.flash())?;
+        pffs.check_fit([(name, data.len())])?;
+        pffs.write_file(name, &data)?;
+        pffs.wear_stats()
+    };
+    src.save()?;
+    let host = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Report {
+        message: format!("Wrote {host} as {name}"),
+        wear,
+    })
+}
+
+/// Rename a PFFS file.
+pub fn rename(src: &mut Source, old: &str, new: &str) -> Result<Report> {
+    let wear = {
+        let mut pffs = Pffs::open(src.flash())?;
+        pffs.rename_file(old, new)?;
+        pffs.wear_stats()
+    };
+    src.save()?;
+    Ok(Report {
+        message: format!("Renamed {old} to {new}"),
+        wear,
+    })
+}
+
+/// Check the consistency of the PFFS. Nothing is written.
+pub fn check(src: &mut Source) -> Result<Vec<piece_core::Problem>> {
+    Ok(Pffs::open(src.flash())?.check())
+}
+
+/// Format the PFFS: every file is lost.
+pub fn format(src: &mut Source) -> Result<Report> {
+    if src.flash().sysinfo().is_emergency_kernel() {
+        bail!("the device is running the emergency kernel; the PFFS cannot be written");
+    }
+    let (free, wear) = {
+        let pffs = Pffs::format(src.flash())?;
+        (pffs.free_sectors(), pffs.wear_stats())
+    };
+    src.save()?;
+    Ok(Report {
+        message: format!("Formatted the PFFS ({free} sectors free)"),
         wear,
     })
 }

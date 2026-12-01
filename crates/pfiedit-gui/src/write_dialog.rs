@@ -74,6 +74,8 @@ impl WriteImageDialog {
                 .close_button(false)
                 .overlay_closable(false)
                 .keyboard(false)
+                // Enter would confirm, and so close, the dialog.
+                .on_ok(|_, _, _| false)
                 // Offscreen screenshots do not advance animations: open at once there.
                 .when(cfg!(feature = "screenshot"), |d| {
                     d.entrance(gpui_kit::component::dialog::DialogEntrance::None)

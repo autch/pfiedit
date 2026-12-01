@@ -16,12 +16,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::menu::AppMenuBar;
-use piece_core::{MAX_DIR, sector_count};
+use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt as _};
+use piece_core::{MAX_DIR, Problem, sector_count};
 use piece_usb::DeviceEntry;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
-use crate::menus::{About, CloseSource, Connect, NewWindow, OpenImage, Refresh, WriteImageToDevice};
+use crate::menus::{
+    About, CheckPffs, CloseSource, Connect, CopyToPc, DeleteFiles, FormatPffs, NewWindow, OpenImage,
+    OpenPcFolder, PcParentFolder, Refresh, RenameFile, ShowInfo, WriteFileAs, WriteFiles, WriteImageToDevice,
+    WritePcFileAs, WritePcFiles,
+};
+use crate::name_dialog::{NameDialog, NamePurpose};
 use crate::write_dialog::WriteImageDialog;
 
 /// PFFS files being dragged (by name).
@@ -72,9 +77,24 @@ pub struct PfiEditor {
     /// Progress reported by the running background operation, shown in the status bar.
     live_status: Arc<Mutex<Option<String>>>,
     focus: FocusHandle,
+    /// Keyboard focus of each pane: keys like Delete and F2 act on the active pane only.
+    pc_focus: FocusHandle,
+    pffs_focus: FocusHandle,
+    active: Pane,
     /// The menu bar drawn in the window (Windows and Linux; macOS shows the menus in the system menu bar).
     menu_bar: Option<Entity<AppMenuBar>>,
 }
+
+/// One of the two panes of the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Pc,
+    Pffs,
+}
+
+/// Key context of the PFFS pane (for its key bindings in `menus.rs`).
+pub const PFFS_PANE_CONTEXT: &str = "PffsPane";
+const PC_PANE_CONTEXT: &str = "PcPane";
 
 const ROW_HEIGHT: f32 = 48.;
 const PC_ROW_HEIGHT: f32 = 26.;
@@ -99,9 +119,12 @@ impl PfiEditor {
             ku: opts.ku.clone(),
             live_status: Arc::new(Mutex::new(None)),
             focus: cx.focus_handle(),
+            pc_focus: cx.focus_handle(),
+            pffs_focus: cx.focus_handle(),
+            active: Pane::Pffs,
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
         };
-        window.focus(&this.focus, cx);
+        window.focus(&this.pffs_focus, cx);
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
             // Opening an image is fast, so it is done synchronously at startup.
@@ -115,6 +138,11 @@ impl PfiEditor {
             }
         }
         this
+    }
+
+    #[cfg(feature = "screenshot")]
+    pub fn pc_entry_count(&self) -> usize {
+        self.pc_entries.len()
     }
 
     #[cfg(all(test, feature = "screenshot"))]
@@ -203,6 +231,60 @@ impl PfiEditor {
             .ok();
         })
         .detach();
+    }
+
+    /// Run a blocking read-only operation in the background and hand its result to `show` on the UI thread.
+    fn query<T, F, S>(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>, op: F, show: S)
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Source) -> anyhow::Result<T> + Send + 'static,
+        S: FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status = format!("{label}…").into();
+        cx.notify();
+        let shared = self.shared.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut guard = shared.lock().unwrap();
+            match guard.as_mut() {
+                Some(src) => op(src),
+                None => Err(anyhow::anyhow!("nothing is open")),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(value) => {
+                        this.status = "Ready".into();
+                        show(this, value, window, cx);
+                    }
+                    Err(e) => this.status = format!("Error: {e:#}").into(),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the PFFS can be changed now, or why not (shown in the status bar).
+    fn can_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let why = match &self.snapshot {
+            _ if self.busy => Some("Wait until the current operation has finished."),
+            None => Some("Open a PFI image or connect a P/ECE first."),
+            Some(s) if s.pffs_error.is_some() => Some("The PFFS is not available."),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            self.status = why.into();
+            cx.notify();
+        }
+        why.is_none()
     }
 
     fn open_image(&mut self, cx: &mut Context<Self>) {
@@ -453,8 +535,13 @@ impl PfiEditor {
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
         let names = self.selected_names();
         if names.is_empty() {
+            self.status = "Select the files to delete first.".into();
+            cx.notify();
             return;
         }
         let detail = names.join(", ");
@@ -480,6 +567,284 @@ impl PfiEditor {
         .detach();
     }
 
+    fn copy_selected_to_pc(&mut self, cx: &mut Context<Self>) {
+        let names = self.selected_names();
+        if names.is_empty() {
+            self.status = "Select the files to copy first.".into();
+            cx.notify();
+            return;
+        }
+        let dir = self.pc_dir.clone();
+        self.extract_names(names, dir, cx);
+    }
+
+    /// Ask for a new name of the selected file.
+    fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        let names = self.selected_names();
+        let [old] = names.as_slice() else {
+            self.status = "Select one file to rename.".into();
+            cx.notify();
+            return;
+        };
+        let purpose = NamePurpose::Rename { old: old.clone() };
+        NameDialog::open(&cx.entity(), purpose, self.pffs_names(), window, cx);
+    }
+
+    pub(crate) fn rename_file(&mut self, old: String, new: String, cx: &mut Context<Self>) {
+        self.run("Renaming", cx, move |slot| {
+            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+            backend::rename(src, &old, &new).map(Some)
+        });
+    }
+
+    /// Choose a PC file, then ask for the name to write it under.
+    fn write_as_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Write to P/ECE as".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.open_write_as(path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Ask for the PFFS name to write a PC file under.
+    fn open_write_as(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.pffs_names();
+        NameDialog::open(&cx.entity(), NamePurpose::WriteAs { path }, existing, window, cx);
+    }
+
+    /// The files (not folders) selected in the PC pane.
+    fn selected_pc_files(&self) -> Vec<PathBuf> {
+        self.pc_selected
+            .iter()
+            .filter_map(|&i| self.pc_entries.get(i))
+            .filter(|e| !e.is_dir)
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    fn write_selected_pc_files(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        let paths = self.selected_pc_files();
+        if paths.is_empty() {
+            self.status = "Select the PC files to write first.".into();
+            cx.notify();
+            return;
+        }
+        self.write_paths(paths, cx);
+    }
+
+    fn write_selected_pc_file_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        let paths = self.selected_pc_files();
+        let [path] = paths.as_slice() else {
+            self.status = "Select one PC file to write under another name.".into();
+            cx.notify();
+            return;
+        };
+        self.open_write_as(path.clone(), window, cx);
+    }
+
+    /// Open the folder selected in the PC pane.
+    fn open_selected_pc_folder(&mut self, cx: &mut Context<Self>) {
+        let dirs: Vec<PathBuf> = self
+            .pc_selected
+            .iter()
+            .filter_map(|&i| self.pc_entries.get(i))
+            .filter(|e| e.is_dir)
+            .map(|e| e.path.clone())
+            .collect();
+        if let [dir] = dirs.as_slice() {
+            self.set_pc_dir(dir.clone());
+            cx.notify();
+        }
+    }
+
+    fn pc_parent_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.pc_dir.parent().map(Path::to_path_buf) {
+            self.set_pc_dir(p);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn write_file_as(&mut self, path: PathBuf, name: String, cx: &mut Context<Self>) {
+        self.run("Writing", cx, move |slot| {
+            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+            backend::write_file_as(src, &path, &name).map(Some)
+        });
+    }
+
+    fn pffs_names(&self) -> Vec<String> {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.files.iter().map(|f| f.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// SYSTEMINFO and the PFFS usage of what is open.
+    fn show_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.snapshot.clone() else {
+            self.status = "Open a PFI image or connect a P/ECE first.".into();
+            cx.notify();
+            return;
+        };
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        match (&s.path, &s.location) {
+            (Some(p), _) => {
+                // A path has no spaces to wrap at: show the folder and the name on lines of their own.
+                let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                rows.push(("PFI image", format!("{name}\nin {dir}")))
+            }
+            (None, Some(l)) => rows.push(("USB location", l.clone())),
+            _ => {}
+        }
+        rows.push(("Flash", format!("{} KiB", s.sysinfo.flash_size() / 1024)));
+        let mut sysinfo = s.sysinfo.to_string();
+        if s.sysinfo.is_emergency_kernel() {
+            sysinfo.push_str("\n(emergency kernel)");
+        }
+        let pffs = match &s.pffs_error {
+            Some(e) => e.clone(),
+            None => {
+                let bytes: u64 = s.files.iter().map(|f| f.size as u64).sum();
+                format!(
+                    "{} in {}\n{} of {} sectors free ({} KiB)\n{} of {MAX_DIR} directory entries free",
+                    plural(s.files.len(), "file"),
+                    format_size(bytes),
+                    s.free_sectors,
+                    s.capacity_sectors,
+                    s.free_sectors * 4,
+                    s.free_entries
+                )
+            }
+        };
+        let title = s.description.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let row = |label: &str, value: String| {
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .text_color(muted)
+                            .child(label.to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().child(value))
+            };
+            dialog
+                .title(title.clone())
+                .w(px(640.))
+                .when(cfg!(feature = "screenshot"), |d| {
+                    d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
+                })
+                .child(
+                    div()
+                        .id("info-dialog")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .text_sm()
+                        .children(rows.iter().map(|(l, v)| row(l, v.clone())))
+                        .child(row("SYSTEMINFO", sysinfo.clone()))
+                        .child(row("PFFS", pffs.clone())),
+                )
+        });
+    }
+
+    /// Check the consistency of the PFFS and show what was found.
+    fn check_pffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        self.query(
+            "Checking the PFFS",
+            window,
+            cx,
+            backend::check,
+            |this, problems, window, cx| {
+                let errors = problems.iter().filter(|p| p.is_error()).count();
+                this.status = match (errors, problems.len()) {
+                    (_, 0) => "Check: no problems found".into(),
+                    (0, n) => format!("Check: {}", plural(n, "warning")).into(),
+                    (e, n) => format!("Check: {}, {}", plural(e, "error"), plural(n - e, "warning")).into(),
+                };
+                show_problems(problems, window, cx);
+            },
+        );
+    }
+
+    /// Format the PFFS after asking.
+    fn format_pffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.snapshot else {
+            self.status = "Open a PFI image or connect a P/ECE first.".into();
+            cx.notify();
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        if s.sysinfo.is_emergency_kernel() {
+            self.status = "The PFFS cannot be formatted from the emergency kernel.".into();
+            cx.notify();
+            return;
+        }
+        let detail = if s.pffs_error.is_some() {
+            format!(
+                "The PFFS of {} is not readable now; it is made empty.",
+                s.description
+            )
+        } else {
+            format!(
+                "{} on {} will be lost. This cannot be undone.",
+                plural(s.files.len(), "file"),
+                s.description
+            )
+        };
+        let answer = window.prompt(
+            PromptLevel::Critical,
+            "Format the PFFS?",
+            Some(&detail),
+            &["Format", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.run("Formatting", cx, |slot| {
+                    let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+                    backend::format(src).map(Some)
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Update a selection set for a click on row `ix`.
     fn click_select(set: &mut BTreeSet<usize>, ix: usize, modifiers: Modifiers, cx: &App) {
         if modifiers.secondary(cx) {
@@ -495,6 +860,45 @@ impl PfiEditor {
         } else {
             set.clear();
             set.insert(ix);
+        }
+    }
+
+    /// Make a pane active: it gets the keyboard focus and its selection is highlighted.
+    fn activate(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match pane {
+            Pane::Pc => &self.pc_focus,
+            Pane::Pffs => &self.pffs_focus,
+        };
+        window.focus(handle, cx);
+        if self.active != pane {
+            self.active = pane;
+            cx.notify();
+        }
+    }
+
+    /// The header of a pane, underlined in the accent color while the pane is active.
+    fn pane_header(&self, pane: Pane, cx: &App) -> Div {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .px_2()
+            .h(px(32.))
+            .bg(theme.list_head)
+            .border_b_2()
+            .border_color(if self.active == pane {
+                theme.primary
+            } else {
+                theme.border
+            })
+    }
+
+    /// Background of a selected row: strong in the active pane, faint in the other one.
+    fn selection_bg(&self, pane: Pane, cx: &App) -> Hsla {
+        if self.active == pane {
+            cx.theme().list_active
+        } else {
+            cx.theme().list_hover
         }
     }
 
@@ -595,6 +999,16 @@ impl PfiEditor {
         let parent = self.pc_dir.parent().map(Path::to_path_buf);
         div()
             .id("pc-pane")
+            .track_focus(&self.pc_focus)
+            .key_context(PC_PANE_CONTEXT)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.activate(Pane::Pc, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.activate(Pane::Pc, window, cx)),
+            )
             .flex()
             .flex_col()
             .w(relative(0.4))
@@ -602,15 +1016,8 @@ impl PfiEditor {
             .border_r_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                self.pane_header(Pane::Pc, cx)
                     .gap_1()
-                    .px_2()
-                    .h(px(32.))
-                    .bg(theme.list_head)
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(
                         Button::new("pc-up")
                             .icon(Icon::new(IconName::ArrowUp))
@@ -660,6 +1067,7 @@ impl PfiEditor {
 
     fn pc_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let entry = &self.pc_entries[ix];
+        let selection_bg = self.selection_bg(Pane::Pc, cx);
         let theme = cx.theme();
         let selected = self.pc_selected.contains(&ix);
         let dragged: Vec<PathBuf> = if selected {
@@ -692,7 +1100,7 @@ impl PfiEditor {
             .pr_4() // room for the overlay scrollbar
             .h(px(PC_ROW_HEIGHT))
             .text_sm()
-            .when(selected, |d| d.bg(theme.list_active))
+            .when(selected, |d| d.bg(selection_bg))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
             .child(
                 Icon::new(if is_dir {
@@ -715,17 +1123,54 @@ impl PfiEditor {
                     Self::click_select(&mut this.pc_selected, ix, ev.modifiers(), cx);
                 }
                 cx.notify();
-            }));
+            }))
+            // A right click outside the selection selects that row first.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    // The context menu takes the event, so the pane does not see it: activate it here.
+                    this.activate(Pane::Pc, window, cx);
+                    if !this.pc_selected.contains(&ix) {
+                        this.pc_selected.clear();
+                        this.pc_selected.insert(ix);
+                        cx.notify();
+                    }
+                }),
+            );
         if !dragged.is_empty() {
             row = row.on_drag(DraggedPcFiles(dragged), move |_, _, _, cx| {
                 cx.new(|_| DragPreview(label.clone()))
             });
         }
-        row.into_any_element()
+        // What the menu offers depends on the selection the right click makes (this row, or the selection
+        // it belongs to).
+        let (files, dirs) = if selected {
+            let picked = self.pc_selected.iter().filter_map(|&i| self.pc_entries.get(i));
+            let dirs = picked.clone().filter(|e| e.is_dir).count();
+            (self.pc_selected.len() - dirs, dirs)
+        } else {
+            (usize::from(!is_dir), usize::from(is_dir))
+        };
+        let can_write = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none()) && !self.busy;
+        let has_parent = self.pc_dir.parent().is_some();
+        let focus = self.pc_focus.clone();
+        row.context_menu(move |menu, _, _| {
+            menu.action_context(focus.clone())
+                .menu_with_disabled("Open", Box::new(OpenPcFolder), !(dirs == 1 && files == 0))
+                .menu_with_disabled("Write to P/ECE", Box::new(WritePcFiles), !can_write || files == 0)
+                .menu_with_disabled(
+                    "Write to P/ECE As…",
+                    Box::new(WritePcFileAs),
+                    !can_write || files != 1 || dirs != 0,
+                )
+                .separator()
+                .menu_with_disabled("Parent Folder", Box::new(PcParentFolder), !has_parent)
+                .menu("Refresh", Box::new(Refresh))
+        })
+        .into_any_element()
     }
 
     fn pffs_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let header = match &self.snapshot {
             None => "Nothing open".to_string(),
             Some(s) => format!(
@@ -757,20 +1202,23 @@ impl PfiEditor {
         let has_list = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
         div()
             .id("pffs-pane")
+            .track_focus(&self.pffs_focus)
+            .key_context(PFFS_PANE_CONTEXT)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.activate(Pane::Pffs, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.activate(Pane::Pffs, window, cx)),
+            )
             .flex()
             .flex_col()
             .flex_1()
             .h_full()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                self.pane_header(Pane::Pffs, cx)
                     .gap_2()
-                    .px_2()
-                    .h(px(32.))
-                    .bg(theme.list_head)
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(Icon::new(IconName::HardDrive).small())
                     .child(div().text_sm().child(header)),
             )
@@ -801,6 +1249,7 @@ impl PfiEditor {
             return div().into_any_element();
         };
         let file: &FileRow = &snap.files[ix];
+        let selection_bg = self.selection_bg(Pane::Pffs, cx);
         let theme = cx.theme();
         let selected = self.selected.contains(&ix);
         let names = if selected {
@@ -813,6 +1262,7 @@ impl PfiEditor {
         } else {
             format!("{} files", names.len()).into()
         };
+        let names_count = names.len();
         let icon: AnyElement = match &file.icon_bmp {
             Some(bmp) => img(Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp.to_vec())))
                 .size(px(32.))
@@ -835,7 +1285,7 @@ impl PfiEditor {
             .pl_2()
             .pr_4() // room for the overlay scrollbar
             .h(px(ROW_HEIGHT))
-            .when(selected, |d| d.bg(theme.list_active))
+            .when(selected, |d| d.bg(selection_bg))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
             .child(icon)
             .child(
@@ -876,12 +1326,37 @@ impl PfiEditor {
                 Self::click_select(&mut this.selected, ix, ev.modifiers(), cx);
                 cx.notify();
             }))
+            // A right click on a row outside the selection selects that row, like file managers do.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    // The context menu takes the event, so the pane does not see it: activate it here.
+                    this.activate(Pane::Pffs, window, cx);
+                    if !this.selected.contains(&ix) {
+                        this.selected.clear();
+                        this.selected.insert(ix);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_drag(DraggedPffsFiles(names), move |_, _, _, cx| {
                 cx.new(|_| DragPreview(label.clone()))
             })
             .external_drag_payload({
                 let shared = self.shared.clone();
                 move |files: &DraggedPffsFiles, _, _| external_payload(&shared, &files.0)
+            })
+            .context_menu({
+                let focus = self.pffs_focus.clone();
+                let single = names_count == 1;
+                move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu("Copy to PC", Box::new(CopyToPc))
+                        .menu_with_disabled("Rename…", Box::new(RenameFile), !single)
+                        .menu("Delete…", Box::new(DeleteFiles))
+                        .separator()
+                        .menu("Information…", Box::new(ShowInfo))
+                }
             })
             .into_any_element()
     }
@@ -964,7 +1439,25 @@ impl Render for PfiEditor {
             .on_action(
                 cx.listener(|this, _: &WriteImageToDevice, window, cx| this.open_write_dialog(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &WriteFiles, _, cx| {
+                if this.can_edit(cx) {
+                    this.write_dialog(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WriteFileAs, window, cx| this.write_as_dialog(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyToPc, _, cx| this.copy_selected_to_pc(cx)))
+            .on_action(cx.listener(|this, _: &RenameFile, window, cx| this.rename_selected(window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteFiles, window, cx| this.delete_selected(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowInfo, window, cx| this.show_info(window, cx)))
+            .on_action(cx.listener(|this, _: &CheckPffs, window, cx| this.check_pffs(window, cx)))
+            .on_action(cx.listener(|this, _: &FormatPffs, window, cx| this.format_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPcFolder, _, cx| this.open_selected_pc_folder(cx)))
+            .on_action(cx.listener(|this, _: &PcParentFolder, _, cx| this.pc_parent_folder(cx)))
+            .on_action(cx.listener(|this, _: &WritePcFiles, _, cx| this.write_selected_pc_files(cx)))
+            .on_action(
+                cx.listener(|this, _: &WritePcFileAs, window, cx| this.write_selected_pc_file_as(window, cx)),
+            )
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .when_some(self.menu_bar.clone(), |d, bar| {
@@ -1042,4 +1535,55 @@ fn plural(n: usize, unit: &str) -> String {
     } else {
         format!("{n} {unit}s")
     }
+}
+
+/// The result of a PFFS check.
+fn show_problems(problems: Vec<Problem>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let body: AnyElement = if problems.is_empty() {
+            div().child("No problems found.").into_any_element()
+        } else {
+            div()
+                .id("check-problems")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .font_family("monospace")
+                .text_xs()
+                .children(problems.iter().map(|p| {
+                    div()
+                        .text_color(if p.is_error() { theme.danger } else { theme.warning })
+                        .child(p.to_string())
+                }))
+                .into_any_element()
+        };
+        let note = if problems.iter().any(Problem::is_error) {
+            "Errors can make files unreadable or let a write damage other files. Copy the files you need to \
+             the PC before writing."
+        } else if problems.is_empty() {
+            ""
+        } else {
+            "Warnings do not affect reading or writing files."
+        };
+        dialog
+            .title("PFFS Check")
+            .w(px(600.))
+            .when(cfg!(feature = "screenshot"), |d| {
+                d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .text_sm()
+                    .child(body)
+                    .when(!note.is_empty(), |d| {
+                        d.child(div().text_color(theme.muted_foreground).child(note))
+                    }),
+            )
+    });
 }

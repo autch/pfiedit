@@ -99,6 +99,11 @@ with `.pex` titles and icons. Files are moved by drag and drop between the panes
 into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
 Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
 
+The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
+*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`) and
+*Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
+is active (its header is underlined); F2 and Delete work only while the PFFS pane is active.
+
 Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
 USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
 image and a device. A device open in one window is not offered in the others.
@@ -115,6 +120,9 @@ cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 PFIEDIT_SCREENSHOT_DIALOG=write cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
+
+`PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
+`rename` or `check`, or the menu of a right click: `pc-menu` or `pffs-menu`.
 
 ### Writing a PFI image to a device
 

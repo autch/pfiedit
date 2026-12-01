@@ -16,7 +16,20 @@ actions!(
         Refresh,
         Connect,
         WriteImageToDevice,
-        About
+        WriteFiles,
+        WriteFileAs,
+        CopyToPc,
+        RenameFile,
+        DeleteFiles,
+        ShowInfo,
+        CheckPffs,
+        FormatPffs,
+        About,
+        // The menu of a right click in the PC pane.
+        OpenPcFolder,
+        PcParentFolder,
+        WritePcFiles,
+        WritePcFileAs
     ]
 );
 
@@ -29,6 +42,17 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("New Window", NewWindow),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("PFFS").items([
+            MenuItem::action("Write Files…", WriteFiles),
+            MenuItem::action("Write File As…", WriteFileAs),
+            MenuItem::action("Copy to PC", CopyToPc),
+            MenuItem::action("Rename…", RenameFile),
+            MenuItem::action("Delete…", DeleteFiles),
+            MenuItem::separator(),
+            MenuItem::action("Information…", ShowInfo),
+            MenuItem::action("Check…", CheckPffs),
+            MenuItem::action("Format…", FormatPffs),
         ]),
         Menu::new("Device").items([
             MenuItem::action("Connect…", Connect),
@@ -44,14 +68,18 @@ fn menus() -> Vec<Menu> {
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     #[cfg(target_os = "macos")]
-    const KEYS: [&str; 3] = ["cmd-o", "cmd-n", "cmd-q"];
+    const KEYS: [&str; 4] = ["cmd-o", "cmd-n", "cmd-q", "cmd-i"];
     #[cfg(not(target_os = "macos"))]
-    const KEYS: [&str; 3] = ["ctrl-o", "ctrl-n", "ctrl-q"];
+    const KEYS: [&str; 4] = ["ctrl-o", "ctrl-n", "ctrl-q", "ctrl-i"];
     cx.bind_keys([
         KeyBinding::new(KEYS[0], OpenImage, None),
         KeyBinding::new(KEYS[1], NewWindow, None),
         KeyBinding::new(KEYS[2], Quit, None),
+        KeyBinding::new(KEYS[3], ShowInfo, None),
         KeyBinding::new("f5", Refresh, None),
+        // Only while the PFFS pane is active: these keys act on the PFFS selection.
+        KeyBinding::new("f2", RenameFile, Some(crate::app::PFFS_PANE_CONTEXT)),
+        KeyBinding::new("delete", DeleteFiles, Some(crate::app::PFFS_PANE_CONTEXT)),
     ]);
     // Menu is not Clone: build it twice, once for the system menu bar and once for AppMenuBar.
     GlobalState::global_mut(cx).set_app_menus(menus().into_iter().map(Menu::owned).collect());

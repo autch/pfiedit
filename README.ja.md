@@ -97,6 +97,11 @@ cargo run --release -p pfiedit-gui -- [piece.pfi] [--dir DIR]
 PFFS ペインから OS のファイルマネージャへのドラッグ（Wayland と macOS）、またはツールバーのボタンでやり取りします。
 実機への変更がすぐに反映されるのと同じく、PFI イメージへの変更もすぐに保存されます。
 
+コマンドラインのそのほかの操作はメニューにあります。*PFFS* メニューには *Write File As…*（`put --as`）、
+*Rename…*（`mv`。F2 キーでも可）、*Delete…*（Delete キーでも可）、*Information…*（`info`）、*Check…*（`check`）、
+*Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
+最後にクリックしたペインがアクティブになり、見出しに下線が付きます。F2 と Delete キーは、PFFS ペインがアクティブなときだけ働きます。
+
 ウィンドウ 1 つにつき、PFI イメージか実機を 1 つ開きます。P/ECE を複数台つないでいると、
 *Connect P/ECE* でどの USB の位置のものを使うかを尋ねます。*+* ボタンで別のウィンドウを開けるので、
 2 台目の P/ECE や、イメージと実機の間のコピーに使えます。あるウィンドウで開いている実機は、
@@ -114,6 +119,9 @@ cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 PFIEDIT_SCREENSHOT_DIALOG=write cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
+
+`PFIEDIT_SCREENSHOT_DIALOG` を付けると、スクリーンショットの前にダイアログを開きます。値は `write`（見本の計画つき）、
+`info`、`rename`、`check`、または右クリックのメニューの `pc-menu`、`pffs-menu` です。
 
 ### PFI イメージを実機へ書き込む
 
