@@ -301,6 +301,7 @@ pub fn write_image(
     image: &Path,
     parts: ImageParts,
     ku: Option<&Path>,
+    mut progress: impl FnMut(String),
 ) -> Result<Report> {
     let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
     let ku = match (parts.system, ku) {
@@ -321,7 +322,13 @@ pub fn write_image(
     if parts.pffs {
         wear = dev
             .piece_mut()
-            .write_pffs_area(piece_usb::image_pffs_area(&pfi), |_, _| {})?;
+            .write_pffs_area(piece_usb::image_pffs_area(&pfi), |done, total| {
+                progress(format!(
+                    "Writing the PFFS… {} / {} KiB",
+                    done / 1024,
+                    total / 1024
+                ))
+            })?;
         done.push("PFFS");
     }
     if let Some(ku) = ku {
@@ -329,6 +336,7 @@ pub fn write_image(
         match dev.piece_mut().start_system_update(system, &ku)? {
             None => done.push("system area (unchanged)"),
             Some(u) => {
+                progress("ku is running: press A on the P/ECE (or wait 10 s)".into());
                 let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
                 let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
                 let Some(Source::Device(dev)) = slot.take() else {
@@ -336,7 +344,17 @@ pub fn write_image(
                 };
                 let piece = dev.take();
                 let location = piece.location().to_string();
-                let result = piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |_| {});
+                let result = piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |e| {
+                    progress(match e {
+                        piece_usb::UpdateEvent::Waiting { secs } if secs <= 10 => {
+                            format!("ku is running: press A on the P/ECE (or wait 10 s) — {secs} s")
+                        }
+                        piece_usb::UpdateEvent::Waiting { secs } => {
+                            format!("Waiting for ku to write the flash and restart the P/ECE… {secs} s")
+                        }
+                        e => e.to_string(),
+                    })
+                });
                 OPEN_DEVICES.lock().unwrap().remove(&location);
                 *slot = Some(Source::Device(OpenDevice::new(result?)));
                 done.push("system area");
@@ -354,7 +372,7 @@ pub fn write_image(
 }
 
 /// How long to wait for ku (it waits up to 10 seconds for the A button, then writes and resets).
-const UPDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const UPDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Copy PFFS files into a PC directory.
 pub fn extract(src: &mut Source, names: &[String], dir: &Path) -> Result<Report> {

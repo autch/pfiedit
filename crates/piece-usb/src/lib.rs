@@ -237,47 +237,110 @@ fn check_layout(dev: &SystemInfo, pfi: &PfiImage, parts: ImageParts) -> Result<(
     Ok(())
 }
 
+/// What [`finish_system_update`] is doing, for progress messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateEvent {
+    /// Still waiting, `secs` seconds after the update was started.
+    Waiting { secs: u64 },
+    /// The connection stopped responding (ku writes with interrupts disabled, or the device restarts).
+    Lost,
+    /// The device was opened again after it was lost.
+    Reconnected,
+    /// The device is listed but does not respond, so its USB port was reset to make the host enumerate it
+    /// again (ku restarts the kernel by jumping to the reset vector, which the host may not notice).
+    PortReset,
+    /// The flash was read back but still differs from the image, from this address on.
+    Differs { addr: u32 },
+}
+
 /// Wait until `ku` has written a system area update and check the result by reading it back.
 ///
 /// `piece` is the connection used to start the update; when the device resets, the connection is lost
 /// and the device at the same USB `location` is opened again. `expected` is the data of `update.addr`.
-/// `tick` is called about once a second with the seconds waited so far. Returns the connection to use
-/// afterwards.
+/// `event` receives progress. Returns the connection to use afterwards.
 pub fn finish_system_update(
-    mut piece: Piece,
+    piece: Piece,
     update: &SystemUpdate,
     expected: &[u8],
     timeout: Duration,
-    mut tick: impl FnMut(u64),
+    mut event: impl FnMut(UpdateEvent),
 ) -> Result<Piece> {
+    /// Failed attempts to open a listed device before its port is reset.
+    const OPEN_TRIES_BEFORE_RESET: u32 = 3;
+
     let location = piece.location().to_string();
     let start = std::time::Instant::now();
     let mut buf = vec![0u8; expected.len()];
     let mut connected = Some(piece);
+    let mut failed_opens = 0;
+    let mut last_diff = None;
     loop {
         std::thread::sleep(Duration::from_secs(1));
-        tick(start.elapsed().as_secs());
+        event(UpdateEvent::Waiting {
+            secs: start.elapsed().as_secs(),
+        });
         if connected.is_none() {
-            connected = list_devices()
+            let listed = list_devices()
                 .ok()
-                .and_then(|l| select_device(l, Some(&location)).ok())
-                .and_then(|d| Piece::open(&d).ok());
+                .and_then(|l| select_device(l, Some(&location)).ok());
+            if let Some(entry) = listed {
+                match Piece::open(&entry) {
+                    Ok(p) => {
+                        event(UpdateEvent::Reconnected);
+                        failed_opens = 0;
+                        connected = Some(p);
+                    }
+                    Err(_) => {
+                        failed_opens += 1;
+                        if failed_opens >= OPEN_TRIES_BEFORE_RESET {
+                            failed_opens = 0;
+                            if let Ok(dev) = entry.info.open().wait() {
+                                event(UpdateEvent::PortReset);
+                                let _ = dev.reset().wait();
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some(p) = connected.as_mut() {
             match p.read_mem(update.addr.start, &mut buf) {
                 Ok(()) if buf == expected => {
-                    piece = connected.take().unwrap();
+                    let mut piece = connected.take().unwrap();
                     // After a reset the kernel may report a different SYSTEMINFO.
                     piece.refresh_version()?;
                     return Ok(piece);
                 }
-                Ok(()) => {}
-                // Lost while ku writes with interrupts disabled or while the device resets.
-                Err(_) => connected = None,
+                Ok(()) => {
+                    let first = buf.iter().zip(expected).position(|(a, b)| a != b).unwrap_or(0);
+                    let addr = update.addr.start + (first / SECTOR_SIZE * SECTOR_SIZE) as u32;
+                    if last_diff != Some(addr) {
+                        last_diff = Some(addr);
+                        event(UpdateEvent::Differs { addr });
+                    }
+                }
+                Err(_) => {
+                    event(UpdateEvent::Lost);
+                    connected = None;
+                }
             }
         }
         if start.elapsed() > timeout {
             return Err(Error::UpdateNotConfirmed);
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpdateEvent::Waiting { secs } => write!(f, "waiting for ku… {secs} s"),
+            UpdateEvent::Lost => write!(f, "the P/ECE stopped responding (writing or restarting)"),
+            UpdateEvent::Reconnected => write!(f, "reconnected to the P/ECE"),
+            UpdateEvent::PortReset => write!(f, "the P/ECE does not respond; resetting its USB port"),
+            UpdateEvent::Differs { addr } => {
+                write!(f, "the flash still differs from the image at 0x{addr:06x}")
+            }
         }
     }
 }

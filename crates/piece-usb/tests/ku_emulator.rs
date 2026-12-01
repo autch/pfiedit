@@ -21,7 +21,10 @@ fn system_area(pfi: &PfiImage) -> Vec<u8> {
 
 #[test]
 fn bundled_ku_writes_the_system_area_on_the_emulator() {
-    let (Some(emu), Some(base)) = (std::env::var_os("PFIEDIT_EMU"), std::env::var_os("PFIEDIT_EMU_PFI")) else {
+    let (Some(emu), Some(base)) = (
+        std::env::var_os("PFIEDIT_EMU"),
+        std::env::var_os("PFIEDIT_EMU_PFI"),
+    ) else {
         eprintln!("PFIEDIT_EMU or PFIEDIT_EMU_PFI is not set; skipping");
         return;
     };
@@ -61,14 +64,23 @@ fn bundled_ku_writes_the_system_area_on_the_emulator() {
     let status = Command::new(emu)
         .env("SDL_VIDEO_DRIVER", "dummy")
         .env("SDL_AUDIO_DRIVER", "dummy")
-        .args(["--no-audio", "--writeback-debounce-ms", "0", "--max-cycles", "800000000"])
+        .args([
+            "--no-audio",
+            "--writeback-debounce-ms",
+            "0",
+            "--max-cycles",
+            "800000000",
+        ])
         .arg(&pfi_path)
         .status()
         .unwrap();
     eprintln!("emulator: {status}");
 
     let result = PfiImage::load(&pfi_path).unwrap();
-    assert!(system_area(&result) == after, "the system area was not written as expected");
+    assert!(
+        system_area(&result) == after,
+        "the system area was not written as expected"
+    );
     assert!(
         result.data()[..(SYSTEM_TOP - FLASH_TOP) as usize] == emergency_before,
         "the emergency kernel was touched"

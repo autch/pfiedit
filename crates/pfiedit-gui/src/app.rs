@@ -65,6 +65,8 @@ pub struct PfiEditor {
     pc_scroll: UniformListScrollHandle,
     pffs_scroll: UniformListScrollHandle,
     ku: Option<PathBuf>,
+    /// Progress reported by the running background operation, shown in the status bar.
+    live_status: Arc<Mutex<Option<String>>>,
 }
 
 const ROW_HEIGHT: f32 = 48.;
@@ -88,6 +90,7 @@ impl PfiEditor {
             pc_scroll: UniformListScrollHandle::new(),
             pffs_scroll: UniformListScrollHandle::new(),
             ku: opts.ku.clone(),
+            live_status: Arc::new(Mutex::new(None)),
         };
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
@@ -140,6 +143,32 @@ impl PfiEditor {
         self.status = format!("{label}…").into();
         cx.notify();
         let shared = self.shared.clone();
+        // Show progress messages of the operation while it runs.
+        let live = self.live_status.clone();
+        *live.lock().unwrap() = None;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let msg = live.lock().unwrap().take();
+                let running = this
+                    .update(cx, |this, cx| {
+                        if let Some(msg) = msg
+                            && this.busy
+                        {
+                            this.status = msg.into();
+                            cx.notify();
+                        }
+                        this.busy
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
         let task = cx.background_executor().spawn(async move {
             let mut guard = shared.lock().unwrap();
             let result = op(&mut guard);
@@ -333,13 +362,17 @@ impl PfiEditor {
 
     fn write_image(&mut self, image: PathBuf, parts: ImageParts, cx: &mut Context<Self>) {
         let ku = self.ku.clone();
+        let live = self.live_status.clone();
         let label = if parts.system {
             "Writing the image — when ku shows its screen on the P/ECE, press A (or wait 10 s)"
         } else {
             "Writing the PFFS of the image"
         };
         self.run(label, cx, move |slot| {
-            backend::write_image(slot, &image, parts, ku.as_deref()).map(Some)
+            backend::write_image(slot, &image, parts, ku.as_deref(), |msg| {
+                *live.lock().unwrap() = Some(msg)
+            })
+            .map(Some)
         });
     }
 

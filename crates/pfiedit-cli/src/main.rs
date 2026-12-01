@@ -612,10 +612,11 @@ fn write_pfi(
                 }
                 let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
                 let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
-                let piece =
-                    finish_system_update(piece, &u, expected, std::time::Duration::from_secs(120), |t| {
-                        eprint!("\rwaiting for ku… {t} s");
-                    })?;
+                let timeout = std::time::Duration::from_secs(180);
+                let piece = finish_system_update(piece, &u, expected, timeout, |e| match e {
+                    piece_usb::UpdateEvent::Waiting { .. } => eprint!("\r{e}   "),
+                    e => eprintln!("\n{e}"),
+                })?;
                 eprintln!();
                 println!(
                     "system area written and verified (BIOS v{})",
