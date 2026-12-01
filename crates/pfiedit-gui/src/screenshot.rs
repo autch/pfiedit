@@ -18,7 +18,8 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
-    let (handle, _) = cx
+    cx.update(crate::menus::install);
+    let (handle, view) = cx
         .update(|cx| {
             gpui_kit::open_window(
                 crate::window_options(size(px(960.), px(600.)), false),
@@ -27,8 +28,16 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
             )
         })
         .context("cannot open an offscreen window")?;
+    // PFIEDIT_SCREENSHOT_DIALOG=write shows the write dialog with a made-up plan.
+    if std::env::var("PFIEDIT_SCREENSHOT_DIALOG").as_deref() == Ok("write") {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| v.open_sample_write_dialog(window, cx))
+        })
+        .context("cannot open the dialog")?;
+    }
     // Images are decoded asynchronously: render, let pending tasks finish, then render again.
-    for _ in 0..3 {
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .context("cannot render")?;
         cx.run_until_parked();

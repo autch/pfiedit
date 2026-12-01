@@ -1,0 +1,59 @@
+//! The application menus and the actions they dispatch.
+//!
+//! On macOS the menus appear in the system menu bar; on Windows and Linux each window draws them with
+//! `AppMenuBar` (see `app.rs`). The actions are handled by the focused main window.
+
+use gpui_kit::base::GlobalState;
+use gpui_kit::*;
+
+actions!(
+    pfiedit,
+    [
+        OpenImage,
+        CloseSource,
+        NewWindow,
+        Quit,
+        Refresh,
+        Connect,
+        WriteImageToDevice,
+        About
+    ]
+);
+
+fn menus() -> Vec<Menu> {
+    vec![
+        Menu::new("File").items([
+            MenuItem::action("Open PFI Image…", OpenImage),
+            MenuItem::action("Close", CloseSource),
+            MenuItem::separator(),
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::separator(),
+            MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("Device").items([
+            MenuItem::action("Connect…", Connect),
+            MenuItem::separator(),
+            MenuItem::action("Write PFI Image to the P/ECE…", WriteImageToDevice),
+        ]),
+        Menu::new("View").items([MenuItem::action("Refresh", Refresh)]),
+        Menu::new("Help").items([MenuItem::action("About pfiedit…", About)]),
+    ]
+}
+
+/// Register the menus, their key bindings and the application-wide actions.
+pub fn install(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    #[cfg(target_os = "macos")]
+    const KEYS: [&str; 3] = ["cmd-o", "cmd-n", "cmd-q"];
+    #[cfg(not(target_os = "macos"))]
+    const KEYS: [&str; 3] = ["ctrl-o", "ctrl-n", "ctrl-q"];
+    cx.bind_keys([
+        KeyBinding::new(KEYS[0], OpenImage, None),
+        KeyBinding::new(KEYS[1], NewWindow, None),
+        KeyBinding::new(KEYS[2], Quit, None),
+        KeyBinding::new("f5", Refresh, None),
+    ]);
+    // Menu is not Clone: build it twice, once for the system menu bar and once for AppMenuBar.
+    GlobalState::global_mut(cx).set_app_menus(menus().into_iter().map(Menu::owned).collect());
+    cx.set_menus(menus());
+}

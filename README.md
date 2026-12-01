@@ -112,12 +112,15 @@ pointer input:
 
 ```sh
 cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
+PFIEDIT_SCREENSHOT_DIALOG=write cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
 
 ### Writing a PFI image to a device
 
-`write-pfi` (and *PFI → P/ECE…* in the GUI) writes a PFI image to a real device. The emergency kernel in the
+`write-pfi` (and *Device → Write PFI Image to the P/ECE…* in the GUI) writes a PFI image to a real device.
+In the GUI, a dialog first reads the device and shows what would change, lets you choose the parts to write,
+and keeps a log of the whole process. The emergency kernel in the
 first two sectors is never written, so the device can always be recovered.
 
 - The **system area** (kernel and fonts, `0xc02000` up to the PFFS) cannot be rewritten by the kernel that

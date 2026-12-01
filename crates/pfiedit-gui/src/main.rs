@@ -6,10 +6,12 @@
 mod app;
 mod assets;
 mod backend;
+mod menus;
 #[cfg(feature = "screenshot")]
 mod screenshot;
 #[cfg(all(test, feature = "screenshot"))]
 mod ui_tests;
+mod write_dialog;
 
 use std::path::PathBuf;
 
@@ -78,6 +80,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            menus::install(cx);
             let start = args.start.clone();
             gpui_kit::open_window(
                 window_options(size(px(960.), px(600.)), true),

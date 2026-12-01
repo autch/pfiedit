@@ -111,12 +111,14 @@ GUI のビルドには Rust 1.100 以降が必要です。Linux では X11 と W
 
 ```sh
 cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
+PFIEDIT_SCREENSHOT_DIALOG=write cargo run -p pfiedit-gui --features screenshot -- --screenshot out.png piece.pfi
 cargo test -p pfiedit-gui --features screenshot
 ```
 
 ### PFI イメージを実機へ書き込む
 
-`write-pfi`（GUI では *PFI → P/ECE…*）は PFI イメージを実機へ書き込みます。先頭 2 セクタの緊急カーネルは
+`write-pfi`（GUI では *Device → Write PFI Image to the P/ECE…*）は PFI イメージを実機へ書き込みます。
+GUI のダイアログは、まず実機を読んで何が変わるかを示し、書く範囲を選ばせ、作業の経過をすべてログに残します。先頭 2 セクタの緊急カーネルは
 決して書き換えないので、実機はいつでも復旧できます。
 
 - **システム領域**（カーネルとフォント。`0xc02000` から PFFS の手前まで）は、そこで動いているカーネル自身には

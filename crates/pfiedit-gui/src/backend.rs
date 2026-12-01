@@ -294,6 +294,103 @@ pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
     Ok(Report { message, wear })
 }
 
+/// What writing a PFI image would change on the connected device, found by reading the device.
+#[derive(Clone)]
+pub struct ImagePlan {
+    /// Kernel version, flash size and files of the image.
+    pub image_info: String,
+    pub device_info: String,
+    /// The system area: the range ku would rewrite (`None` when it is already the same), or why it cannot
+    /// be written.
+    pub system: std::result::Result<Option<std::ops::Range<u32>>, String>,
+    /// The PFFS: sectors that differ and sectors in total, or why it cannot be written.
+    pub pffs: std::result::Result<(usize, usize), String>,
+}
+
+/// Read the image and the device and work out what writing would change. Nothing is written.
+pub fn plan_image_write(slot: &mut Option<Source>, image: &Path) -> Result<ImagePlan> {
+    let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
+    let Some(Source::Device(dev)) = slot.as_mut() else {
+        bail!("connect a P/ECE first");
+    };
+    let si = *pfi.sysinfo();
+    let files = Pffs::open(PfiImage::from_bytes(&pfi.to_bytes())?)
+        .map(|p| format!("{} files", p.files().len()))
+        .unwrap_or_else(|_| "no valid PFFS".into());
+    let image_info = format!(
+        "BIOS v{} ({:04}.{:02}.{:02}), {} KiB flash, {files}",
+        SystemInfo::version_string(si.bios_ver),
+        si.bios_date_ymd().0,
+        si.bios_date_ymd().1,
+        si.bios_date_ymd().2,
+        si.flash_size() / 1024
+    );
+    let piece = dev.piece_mut();
+    let device_info = format!(
+        "USB {}, BIOS v{}{}",
+        piece.location(),
+        SystemInfo::version_string(piece.bios_version()),
+        if piece.is_emergency_kernel() {
+            " (emergency kernel)"
+        } else {
+            ""
+        }
+    );
+    let check =
+        |piece: &Piece, parts| piece_usb::check_image_write(piece, &pfi, parts).map_err(|e| e.to_string());
+    let system = check(
+        piece,
+        ImageParts {
+            system: true,
+            pffs: false,
+        },
+    )
+    .and_then(|()| {
+        let data = piece_usb::image_system_area(&pfi);
+        let mut current = vec![0u8; data.len()];
+        piece
+            .read_mem(piece_core::update::SYSTEM_TOP, &mut current)
+            .map_err(|e| e.to_string())?;
+        Ok(piece_core::update::changed_span(&current, data).map(|r| {
+            piece_core::update::SYSTEM_TOP + r.start as u32..piece_core::update::SYSTEM_TOP + r.end as u32
+        }))
+    });
+    let pffs = check(
+        piece,
+        ImageParts {
+            system: false,
+            pffs: true,
+        },
+    )
+    .and_then(|()| {
+        let data = piece_usb::image_pffs_area(&pfi);
+        let mut current = vec![0u8; data.len()];
+        piece
+            .read_mem(si.pffs_top, &mut current)
+            .map_err(|e| e.to_string())?;
+        let differ = data
+            .chunks(SECTOR_SIZE)
+            .zip(current.chunks(SECTOR_SIZE))
+            .filter(|(a, b)| a != b)
+            .count();
+        Ok((differ, data.len() / SECTOR_SIZE))
+    });
+    Ok(ImagePlan {
+        image_info,
+        device_info,
+        system,
+        pffs,
+    })
+}
+
+/// Progress of [`write_image`].
+pub enum WriteProgress {
+    /// A line for the log.
+    Log(String),
+    /// What is going on now, with the fraction done when known.
+    Status(String, Option<f32>),
+}
+
 /// Write `parts` of a PFI image to the connected device: first the PFFS (with the kernel's flash commands),
 /// then the system area with `ku`, waiting until ku has written it and the device is back.
 pub fn write_image(
@@ -301,8 +398,9 @@ pub fn write_image(
     image: &Path,
     parts: ImageParts,
     ku: Option<&Path>,
-    mut progress: impl FnMut(String),
+    mut progress: impl FnMut(WriteProgress),
 ) -> Result<Report> {
+    use WriteProgress::{Log, Status};
     let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
     let ku = match (parts.system, ku) {
         (false, _) => None,
@@ -320,23 +418,44 @@ pub fn write_image(
     let mut done = Vec::new();
     let mut wear = WearStats::default();
     if parts.pffs {
+        progress(Log("Writing the PFFS with the kernel's flash commands".into()));
         wear = dev
             .piece_mut()
             .write_pffs_area(piece_usb::image_pffs_area(&pfi), |done, total| {
-                progress(format!(
-                    "Writing the PFFS… {} / {} KiB",
-                    done / 1024,
-                    total / 1024
+                progress(Status(
+                    format!("Writing the PFFS… {} / {} KiB", done / 1024, total / 1024),
+                    Some(done as f32 / total as f32),
                 ))
             })?;
+        progress(Log(format!(
+            "PFFS written: sectors {} erased, {} programmed without erase, {} unchanged",
+            wear.erased, wear.programmed_only, wear.unchanged
+        )));
         done.push("PFFS");
     }
     if let Some(ku) = ku {
         let system = piece_usb::image_system_area(&pfi);
+        progress(Log("Comparing the system area with the device".into()));
         match dev.piece_mut().start_system_update(system, &ku)? {
-            None => done.push("system area (unchanged)"),
+            None => {
+                progress(Log("System area: same as the image, nothing written".into()));
+                done.push("system area (unchanged)");
+            }
             Some(u) => {
-                progress("ku is running: press A on the P/ECE (or wait 10 s)".into());
+                progress(Log(format!(
+                    "ku is running: it rewrites 0x{:06x}-0x{:06x} ({} sectors, {} byte image)",
+                    u.addr.start,
+                    u.addr.end - 1,
+                    (u.addr.end - u.addr.start) as usize / SECTOR_SIZE,
+                    u.image_len
+                )));
+                progress(Log(
+                    "Press A on the P/ECE (or wait 10 seconds). Do not disconnect or reset it while it writes."
+                        .into(),
+                ));
+                if u.resets {
+                    progress(Log("The P/ECE restarts when the kernel has been written.".into()));
+                }
                 let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
                 let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
                 let Some(Source::Device(dev)) = slot.take() else {
@@ -344,19 +463,26 @@ pub fn write_image(
                 };
                 let piece = dev.take();
                 let location = piece.location().to_string();
-                let result = piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |e| {
-                    progress(match e {
-                        piece_usb::UpdateEvent::Waiting { secs } if secs <= 10 => {
-                            format!("ku is running: press A on the P/ECE (or wait 10 s) — {secs} s")
-                        }
-                        piece_usb::UpdateEvent::Waiting { secs } => {
-                            format!("Waiting for ku to write the flash and restart the P/ECE… {secs} s")
-                        }
-                        e => e.to_string(),
-                    })
-                });
+                let secs_total = UPDATE_TIMEOUT.as_secs();
+                let result =
+                    piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |e| match e {
+                        piece_usb::UpdateEvent::Waiting { secs } => progress(Status(
+                            if secs <= 10 {
+                                format!("ku is running: press A on the P/ECE (or wait 10 s) — {secs} s")
+                            } else {
+                                format!("Waiting for ku to write the flash and restart the P/ECE… {secs} s")
+                            },
+                            Some(secs as f32 / secs_total as f32),
+                        )),
+                        e => progress(Log(e.to_string())),
+                    });
                 OPEN_DEVICES.lock().unwrap().remove(&location);
-                *slot = Some(Source::Device(OpenDevice::new(result?)));
+                let piece = result?;
+                progress(Log(format!(
+                    "System area written and verified (BIOS v{})",
+                    SystemInfo::version_string(piece.bios_version())
+                )));
+                *slot = Some(Source::Device(OpenDevice::new(piece)));
                 done.push("system area");
             }
         }

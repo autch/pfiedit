@@ -15,10 +15,14 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::menu::AppMenuBar;
 use piece_core::{MAX_DIR, sector_count};
-use piece_usb::{DeviceEntry, ImageParts};
+use piece_usb::DeviceEntry;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
+use crate::menus::{About, CloseSource, Connect, NewWindow, OpenImage, Refresh, WriteImageToDevice};
+use crate::write_dialog::WriteImageDialog;
 
 /// PFFS files being dragged (by name).
 #[derive(Clone)]
@@ -67,13 +71,16 @@ pub struct PfiEditor {
     ku: Option<PathBuf>,
     /// Progress reported by the running background operation, shown in the status bar.
     live_status: Arc<Mutex<Option<String>>>,
+    focus: FocusHandle,
+    /// The menu bar drawn in the window (Windows and Linux; macOS shows the menus in the system menu bar).
+    menu_bar: Option<Entity<AppMenuBar>>,
 }
 
 const ROW_HEIGHT: f32 = 48.;
 const PC_ROW_HEIGHT: f32 = 26.;
 
 impl PfiEditor {
-    pub fn new(opts: StartOptions, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(opts: StartOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pc_dir = opts
             .dir
             .or_else(|| std::env::current_dir().ok())
@@ -91,7 +98,10 @@ impl PfiEditor {
             pffs_scroll: UniformListScrollHandle::new(),
             ku: opts.ku.clone(),
             live_status: Arc::new(Mutex::new(None)),
+            focus: cx.focus_handle(),
+            menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
         };
+        window.focus(&this.focus, cx);
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
             // Opening an image is fast, so it is done synchronously at startup.
@@ -295,84 +305,77 @@ impl PfiEditor {
         });
     }
 
-    /// Write a PFI image to the connected device: choose the image, then which parts to write (like WinPKu).
-    fn write_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Write PFI image to the P/ECE".into()),
+    /// Open the "Write PFI Image to the P/ECE" dialog.
+    fn open_write_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.snapshot.as_ref().is_some_and(|s| s.is_device) {
+            self.status = "Connect a P/ECE first.".into();
+            cx.notify();
+            return;
+        }
+        if self.busy {
+            return;
+        }
+        WriteImageDialog::open(&cx.entity(), self.shared.clone(), self.ku.clone(), window, cx);
+    }
+
+    /// Open the write dialog with a made-up plan, for screenshots.
+    #[cfg(feature = "screenshot")]
+    pub fn open_sample_write_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        WriteImageDialog::open_sample(&cx.entity(), window, cx);
+    }
+
+    /// Mark the source as used by a dialog, so that the main window does not start operations meanwhile.
+    pub(crate) fn begin_external(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.busy = true;
+        self.status = "Working in a dialog…".into();
+        cx.notify();
+        true
+    }
+
+    /// The dialog is done with the source: show its result and read the listing again.
+    pub(crate) fn end_external(&mut self, result: Option<Result<Report, String>>, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.run("Reading", cx, move |_| match result {
+            Some(Ok(report)) => Ok(Some(report)),
+            Some(Err(e)) => Err(anyhow::anyhow!(e)),
+            None => Ok(None),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(image) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| this.choose_image_parts(image, window, cx))
-                .ok();
-        })
-        .detach();
     }
 
-    fn choose_image_parts(&mut self, image: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self
-            .snapshot
-            .as_ref()
-            .map(|s| s.description.clone())
-            .unwrap_or_default();
-        let name = image
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let choices = [
-            ImageParts {
-                system: true,
-                pffs: false,
-            },
-            ImageParts {
-                system: true,
-                pffs: true,
-            },
-            ImageParts {
-                system: false,
-                pffs: true,
-            },
-        ];
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Write {name} to the {target}?"),
-            Some(
-                "System area: the kernel and fonts, written by ku (the updater of the P/ECE SDK). Press A on the P/ECE \
-                 when ku asks; the P/ECE restarts afterwards.\n\
-                 PFFS: every file on the P/ECE is replaced by the files of the image.\n\
-                 The emergency kernel in the first two sectors is never written.",
-            ),
-            &["System area", "System area and PFFS", "PFFS only", "Cancel"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(ix) = answer.await else { return };
-            let Some(&parts) = choices.get(ix) else { return };
-            this.update(cx, |this, cx| this.write_image(image, parts, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    fn write_image(&mut self, image: PathBuf, parts: ImageParts, cx: &mut Context<Self>) {
-        let ku = self.ku.clone();
-        let live = self.live_status.clone();
-        let label = if parts.system {
-            "Writing the image — when ku shows its screen on the P/ECE, press A (or wait 10 s)"
-        } else {
-            "Writing the PFFS of the image"
-        };
-        self.run(label, cx, move |slot| {
-            backend::write_image(slot, &image, parts, ku.as_deref(), |msg| {
-                *live.lock().unwrap() = Some(msg)
-            })
-            .map(Some)
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_dialog(cx, |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            dialog
+                .title(format!("pfiedit {}", env!("CARGO_PKG_VERSION")))
+                .w(px(560.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .text_sm()
+                        .child("An editor for the flash of the P/ECE: PFI images and devices connected via USB.")
+                        .child(
+                            "pfiedit is under the MIT License. Parts of it are derived from the P/ECE SDK \
+                             (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.) and are redistributed \
+                             under the terms of AQUAPLUS; see LICENSE-PIECE-SDK.md for the files they are based on.",
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(
+                                    "AQUAPLUS Co., Ltd. is not responsible for any problem this software causes to \
+                                     your P/ECE or PC. Do not contact AQUAPLUS about this software.",
+                                ),
+                        )
+                        .child(div().text_color(muted).child(
+                            "株式会社アクアプラスは、このソフトウェアが P/ECE や PC に引き起こすいかなる不具合にも責任を負いません。\
+                             このソフトウェアについてアクアプラスに問い合わせないでください。",
+                        )),
+                )
         });
     }
 
@@ -538,7 +541,7 @@ impl PfiEditor {
                     .small()
                     .tooltip("Write a PFI image to the P/ECE (system area and/or PFFS)")
                     .disabled(busy || !is_device)
-                    .on_click(cx.listener(|this, _, window, cx| this.write_image_dialog(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_write_dialog(window, cx))),
             )
             .child(div().w_4())
             .child(
@@ -952,8 +955,21 @@ impl Render for PfiEditor {
             .size_full()
             .flex()
             .flex_col()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &OpenImage, _, cx| this.open_image(cx)))
+            .on_action(cx.listener(|this, _: &CloseSource, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| this.new_window(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &Connect, window, cx| this.connect(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &WriteImageToDevice, window, cx| this.open_write_dialog(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when_some(self.menu_bar.clone(), |d, bar| {
+                d.child(div().border_b_1().border_color(cx.theme().border).child(bar))
+            })
             .child(self.toolbar(cx))
             .child(
                 div()

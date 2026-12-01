@@ -39,6 +39,7 @@ fn open(cx: &mut TestAppContext, image: &Path, pc: &Path) -> (AnyWindowHandle, E
         ku: None,
     };
     cx.update(gpui_kit::init);
+    cx.update(crate::menus::install);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(
             crate::window_options(size(px(960.), px(600.)), false),
@@ -151,4 +152,26 @@ async fn dragging_a_file_set_writes_the_files_it_lists(cx: &mut TestAppContext) 
     assert_eq!(files_in(&image), vec!["on_pece.dat", "hello.txt", "extra.dat"]);
     let status = view.read_with(cx, |v, _| v.status_text());
     assert!(status.contains("from set.pfs"), "{status}");
+}
+
+#[gpui_kit::test]
+async fn the_write_dialog_opens(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (image, pc) = fixture("dialog");
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.open_sample_write_dialog(window, cx));
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("write-start").is_some(),
+            "the Write button is shown"
+        );
+    })
+    .unwrap();
 }
