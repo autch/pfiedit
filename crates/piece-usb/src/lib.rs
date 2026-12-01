@@ -378,29 +378,64 @@ impl std::fmt::Display for UpdateEvent {
 #[derive(Debug, Clone)]
 pub struct DeviceEntry {
     pub info: nusb::DeviceInfo,
+    location: String,
 }
 
 impl DeviceEntry {
     /// The USB port path, such as `3-1.4` (bus 3, port 1, then port 4 of a hub). It stays the same while the
     /// device is plugged into the same port, also across reconnects and reboots of the P/ECE.
     pub fn location(&self) -> String {
-        location_of(&self.info)
+        self.location.clone()
     }
 }
 
-fn location_of(info: &nusb::DeviceInfo) -> String {
-    let ports: Vec<String> = info.port_chain().iter().map(|p| p.to_string()).collect();
-    format!("{}-{}", info.bus_id(), ports.join("."))
+/// Short numbers for USB buses. A bus ID that is a number (Linux) is used as it is; other IDs (on Windows,
+/// the long instance path of the root hub) are numbered from 1 in sorted order, which stays the same as
+/// long as the USB controllers of the PC do not change.
+fn bus_numbers(ids: impl IntoIterator<Item = String>) -> std::collections::BTreeMap<String, String> {
+    let mut ids: Vec<String> = ids.into_iter().collect();
+    ids.sort();
+    ids.dedup();
+    if ids.iter().all(|id| id.parse::<u32>().is_ok()) {
+        return ids.into_iter().map(|id| (id.clone(), id)).collect();
+    }
+    ids.into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, (i + 1).to_string()))
+        .collect()
+}
+
+fn location_string(bus: &str, ports: &[u8]) -> String {
+    let ports: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+    format!("{bus}-{}", ports.join("."))
 }
 
 /// List connected P/ECE devices, sorted by location so that the numbering is stable.
 pub fn list_devices() -> Result<Vec<DeviceEntry>> {
-    let mut list: Vec<DeviceEntry> = nusb::list_devices()
+    let infos: Vec<nusb::DeviceInfo> = nusb::list_devices()
         .wait()?
         .filter(|d| d.vendor_id() == VENDOR_ID && d.product_id() == PRODUCT_ID)
-        .map(|info| DeviceEntry { info })
         .collect();
-    list.sort_by_key(|d| (d.info.bus_id().to_string(), d.info.port_chain().to_vec()));
+    // Number the buses of the whole system, so that a bus keeps its number whatever is plugged in.
+    let mut ids: Vec<String> = match nusb::list_buses().wait() {
+        Ok(buses) => buses.map(|b| b.bus_id().to_string()).collect(),
+        Err(_) => Vec::new(),
+    };
+    ids.extend(infos.iter().map(|d| d.bus_id().to_string()));
+    let numbers = bus_numbers(ids);
+    let mut list: Vec<DeviceEntry> = infos
+        .into_iter()
+        .map(|info| DeviceEntry {
+            location: location_string(&numbers[info.bus_id()], info.port_chain()),
+            info,
+        })
+        .collect();
+    list.sort_by_key(|d| {
+        (
+            d.location.split('-').next().and_then(|b| b.parse::<u32>().ok()),
+            d.info.port_chain().to_vec(),
+        )
+    });
     Ok(list)
 }
 
@@ -980,6 +1015,20 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn short_bus_numbers() {
+        let linux = bus_numbers(["3".to_string(), "1".to_string()]);
+        assert_eq!(linux["3"], "3");
+        let windows = bus_numbers([
+            r"PCIROOT(0)#PCI(0801)#PCI(0003)#USBROOT(0)".to_string(),
+            r"PCIROOT(0)#PCI(0201)#PCI(0000)#USBROOT(0)".to_string(),
+            r"PCIROOT(0)#PCI(0801)#PCI(0003)#USBROOT(0)".to_string(),
+        ]);
+        assert_eq!(windows[r"PCIROOT(0)#PCI(0201)#PCI(0000)#USBROOT(0)"], "1");
+        assert_eq!(windows[r"PCIROOT(0)#PCI(0801)#PCI(0003)#USBROOT(0)"], "2");
+        assert_eq!(location_string("2", &[1, 1]), "2-1.1");
     }
 
     #[test]

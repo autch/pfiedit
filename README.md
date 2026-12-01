@@ -81,7 +81,9 @@ Every listed file is read and the free space is checked before anything is writt
 
 With several P/ECEs connected, commands for a device need `-d`: the kernel reports no USB serial number,
 so units are told apart only by the USB port they are plugged into (`3-1.4` is bus 3, port 1, then port 4 of
-a hub). The location stays the same as long as the device stays in the same port.
+a hub). The location stays the same as long as the device stays in the same port. Linux uses its own bus
+numbers; on other systems the USB buses are numbered from 1, which stays the same as long as the USB
+controllers of the PC do not change.
 
 The emulator (`piece-emu-system`) writes flash changes back to the PFI file while it runs,
 so do not edit a PFI image that is open in the emulator.
