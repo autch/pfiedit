@@ -1,3 +1,8 @@
 # Allow the logged-in user to access the P/ECE (Aquaplus PME-001) over USB.
 # Copy this file to /etc/udev/rules.d/, run `sudo udevadm control --reload`, then reconnect the P/ECE.
+#
+# uaccess gives access only to the user of the active local session (on the local console). It does not
+# work over remote sessions such as Xrdp or SSH; for those, comment out the uaccess line, uncomment the
+# plugdev line, and add the user to the plugdev group.
 SUBSYSTEM=="usb", ATTRS{idVendor}=="0e19", ATTRS{idProduct}=="1000", TAG+="uaccess"
+#SUBSYSTEM=="usb", ATTRS{idVendor}=="0e19", ATTRS{idProduct}=="1000", GROUP="plugdev", MODE="0660"
