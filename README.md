@@ -6,55 +6,54 @@ pfiedit manages the flash file system (PFFS) of the Aquaplus P/ECE handheld, bot
 connected via USB and in PFI flash images used by emulators, with the same operations for both.
 It aims to be an open-source replacement for WinISD from the P/ECE SDK.
 
-There are libraries, a command-line tool and an early GUI prototype.
+It comes as `pfiedit-gui`, a window to move files between the PC and the P/ECE (an early version), and
+`pfiedit`, a command-line tool with the same functions.
 
-## Layout
+## Getting started
 
-| Crate | Contents |
-|---|---|
-| `crates/piece-core` | PFI images, PFFS, SYSTEMINFO, `.pex` titles and icons, loading `.srf` and ELF programs. No OS or USB dependencies |
-| `crates/piece-usb` | USB communication with a real device (the same protocol as `pieceif.dll`). Uses [nusb](https://docs.rs/nusb), so no C library is needed |
-| `crates/pfiedit-cli` | The `pfiedit` command-line tool |
-| `crates/pfiedit-gui` | The `pfiedit-gui` GUI prototype, built with [gpui](https://gpui.rs) and [GPUI Kit](https://gpui-kit.com) |
-| `firmware/ku` | The kernel updater `ku` of the P/ECE SDK, rebuilt with the LLVM S1C33 toolchain; the result is bundled into `piece-usb` |
+### USB setup
 
-The PFFS is implemented on top of the `Flash` trait (read, erase a 4 KiB sector, program), so the same code
-works on a PFI image (`PfiImage`) and on a real device (`Piece`).
-On a device, sectors are erased and programmed with the kernel's flash commands, and the running
-application is stopped and restarted around each batch of changes.
-File operations write only the PFFS area. The system area (kernel and fonts) is written only by
-`write-pfi`, through `ku`; the first two sectors (the emergency kernel) are never touched.
+- **Windows**: install the WinUSB driver for `PIECE PME-001` with [Zadig](https://zadig.akeo.ie/)
+  (the same setup as [pieceif-libusb](https://github.com/autch/pieceif-libusb)).
+- **Linux**: copy `dist/linux/60-piece.rules` to `/etc/udev/rules.d/`.
+- **macOS**: no setup should be needed (not yet verified).
 
-### Flash wear
-
-The flash chips of the P/ECE (SST39VF400A / SST39VF160) are rated for about 100,000 erase cycles per
-sector (typical), so pfiedit tries hard to avoid unnecessary erases:
-
-- Each sector is read and compared before writing. Identical sectors are left alone, and erased sectors
-  are programmed without erasing them first. In the last sector of a file, bytes beyond the file size
-  are ignored.
-- The master block lives at a fixed location and is erased on every change. `Pffs::batch` groups several
-  operations so that the master block is written only once at the end (the CLI's `put` and `rm` write all
-  given files in one batch). Operations that change nothing (rewriting an identical file, formatting an
-  already empty PFFS, ...) write nothing.
-- Overwriting a file with the same number of sectors rewrites only the changed sectors in place by default
-  (`OverwritePolicy::InPlace`). Choose `OverwritePolicy::CopyOnWrite` to keep the old file intact if the
-  operation is interrupted, at the cost of rewriting every sector of the file.
-- Before writing, the files are checked against the free sectors and directory entries, so a batch that
-  would run out of either halfway is refused before anything is written.
-- The CLI reports how many sectors were erased and programmed after each operation.
-
-### Free space
-
-Every file takes whole 4 KiB sectors (even an empty one takes a directory entry), and the PFFS has only
-96 directory entries. Especially on a 2 MiB flash, many small files can run out of sectors or entries while
-plenty of bytes seem free. `info`, `ls` and the GUI therefore show free sectors and free directory entries,
-and `ls` and the GUI show how many sectors each file takes.
-
-## Usage
+### Starting
 
 ```sh
-cargo build --release
+pfiedit-gui [piece.pfi] [--dir DIR]   # the GUI, optionally with a PFI image and a PC folder
+pfiedit --help                        # the command line
+```
+
+To build the programs yourself, see [Building from source](#building-from-source).
+
+## GUI (prototype)
+
+The window shows a folder of the PC on the left and the PFFS of a PFI image or a connected P/ECE on the right,
+with `.pex` titles and icons. Files are moved by drag and drop between the panes, from the OS file manager
+into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
+A folder dropped from the OS file manager onto the PC pane is opened there. A folder dropped onto the PFFS pane
+writes the files directly in it (not those in subfolders), after asking.
+Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
+
+The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
+*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`) and
+*Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
+is active (its header is underlined); F2 and Delete work only while the PFFS pane is active. While the
+device is being accessed over USB, the PFFS pane is dimmed and shows a spinner with what is going on.
+
+*Device* has *Run Program…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
+click menu), *Capture Screen…* (`capture`; shows the screen and saves it as a PNG), *Save Flash as PFI Image…*
+(`rip`) and *Write PFI Image to the P/ECE…* (`write-pfi`). *File → New PFI Image from all.bin…* (`mkpfi`)
+asks for the flash size and gives an image without a PFFS an empty one.
+
+Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
+USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
+image and a device. A device open in one window is not offered in the others.
+
+## Command line
+
+```sh
 pfiedit -i piece.pfi ls                 # list a PFI image (with .pex titles)
 pfiedit -i piece.pfi put game.pex       # write (replaces a file with the same name)
 pfiedit -i piece.pfi put game.pfs       # write the files listed in a file set
@@ -89,36 +88,103 @@ controllers of the PC do not change.
 The emulator (`piece-emu-system`) writes flash changes back to the PFI file while it runs,
 so do not edit a PFI image that is open in the emulator.
 
-## GUI (prototype)
+## Writing a PFI image to a device
+
+`write-pfi` (and *Device → Write PFI Image to the P/ECE…* in the GUI) writes a PFI image to a real device,
+as WinPKu does. In the GUI, a dialog first reads the device and shows what would change, lets you choose
+the parts to write, and keeps a log of the whole process. The emergency kernel in the first two sectors is
+never written, so the device can always be recovered.
+
+- The **system area** (kernel and fonts, `0xc02000` up to the PFFS) is written by `ku`, the updater of the
+  P/ECE SDK, which pfiedit sends to the P/ECE. Press A on the P/ECE when `ku` asks (or wait 10 seconds).
+  Do not disconnect or reset the P/ECE while it writes. The P/ECE restarts after the kernel has been
+  written, and pfiedit reads the area back to confirm it. Only the sectors that differ from the device are
+  written, and nothing at all when the system area is already the same.
+- The **PFFS** is written sector by sector, skipping sectors that are already the same. Every file on the
+  device is replaced by the files of the image.
+
+To write a part that is already the same anyway, e.g. to refresh the flash, use `--force` (or *Write anyway*
+in the GUI, offered when a part is the same as the device): the whole system area is sent to `ku`, and every
+sector of the PFFS is erased and written again. This wears the flash, so it is never done by default.
+
+The image must have the same flash size and PFFS location as the device. The emergency kernel (started by
+holding ↓ and SELECT while resetting) has no flash commands: with it, only the system area can be written
+(then write the PFFS after the normal kernel is back).
+
+The `ku` bundled with pfiedit is built into the pfiedit program and works only with pfiedit; it refuses
+images sent by other tools such as WinPKu.
+
+## Free space and flash wear
+
+Every file takes whole 4 KiB sectors (even an empty one takes a directory entry), and the PFFS has only
+96 directory entries. Especially on a 2 MiB flash, many small files can run out of sectors or entries while
+plenty of bytes seem free. `info`, `ls` and the GUI therefore show free sectors and free directory entries,
+and `ls` and the GUI show how many sectors each file takes. Files that would not fit are refused before
+anything is written.
+
+The flash of the P/ECE endures about 100,000 erase cycles per sector, so pfiedit erases as little as it can:
+sectors that are already the same are not rewritten, and the changes of one operation are written together.
+The command line reports how many sectors were erased and programmed after each operation.
+
+## For developers
+
+### Building from source
 
 ```sh
-cargo run --release -p pfiedit-gui -- [piece.pfi] [--dir DIR]
+cargo build --release   # target/release/pfiedit and pfiedit-gui
 ```
 
-The window shows a folder of the PC on the left and the PFFS of a PFI image or a connected P/ECE on the right,
-with `.pex` titles and icons. Files are moved by drag and drop between the panes, from the OS file manager
-into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
-A folder dropped from the OS file manager onto the PC pane is opened there. A folder dropped onto the PFFS pane
-writes the files directly in it (not those in subfolders), after asking.
-Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
+Building needs Rust 1.100 or later (for the GUI). On Linux, the X11 and Wayland development packages are
+needed as well (on Debian/Ubuntu: `libxkbcommon-x11-dev`, `libwayland-dev`, `libvulkan-dev` and friends).
 
-The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
-*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`) and
-*Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
-is active (its header is underlined); F2 and Delete work only while the PFFS pane is active. While the
-device is being accessed over USB, the PFFS pane is dimmed and shows a spinner with what is going on.
+### Layout
 
-*Device* has *Run Program…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
-click menu), *Capture Screen…* (`capture`; shows the screen and saves it as a PNG), *Save Flash as PFI Image…*
-(`rip`) and *Write PFI Image to the P/ECE…* (`write-pfi`). *File → New PFI Image from all.bin…* (`mkpfi`)
-asks for the flash size and gives an image without a PFFS an empty one.
+| Crate | Contents |
+|---|---|
+| `crates/piece-core` | PFI images, PFFS, SYSTEMINFO, `.pex` titles and icons, loading `.srf` and ELF programs. No OS or USB dependencies |
+| `crates/piece-usb` | USB communication with a real device (the same protocol as `pieceif.dll`). Uses [nusb](https://docs.rs/nusb), so no C library is needed |
+| `crates/pfiedit-cli` | The `pfiedit` command-line tool |
+| `crates/pfiedit-gui` | The `pfiedit-gui` GUI, built with [gpui](https://gpui.rs) and [GPUI Kit](https://gpui-kit.com) |
+| `firmware/ku` | The kernel updater `ku` of the P/ECE SDK, rebuilt with the LLVM S1C33 toolchain; the result is bundled into `piece-usb` |
 
-Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
-USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
-image and a device. A device open in one window is not offered in the others.
+The PFFS is implemented on top of the `Flash` trait (read, erase a 4 KiB sector, program), so the same code
+works on a PFI image (`PfiImage`) and on a real device (`Piece`).
+On a device, sectors are erased and programmed with the kernel's flash commands, and the running
+application is stopped and restarted around each batch of changes.
+File operations write only the PFFS area. The system area (kernel and fonts) is written only by
+`write-pfi`, through `ku`; the first two sectors (the emergency kernel) are never touched.
 
-Building the GUI needs Rust 1.100 or later. On Linux, the X11 and Wayland development packages are needed
-as well (on Debian/Ubuntu: `libxkbcommon-x11-dev`, `libwayland-dev`, `libvulkan-dev` and friends).
+### Flash wear
+
+The flash chips of the P/ECE (SST39VF400A / SST39VF160) are rated for about 100,000 erase cycles per
+sector (typical), so pfiedit tries hard to avoid unnecessary erases:
+
+- Each sector is read and compared before writing. Identical sectors are left alone, and erased sectors
+  are programmed without erasing them first. In the last sector of a file, bytes beyond the file size
+  are ignored.
+- The master block lives at a fixed location and is erased on every change. `Pffs::batch` groups several
+  operations so that the master block is written only once at the end (the CLI's `put` and `rm` write all
+  given files in one batch). Operations that change nothing (rewriting an identical file, formatting an
+  already empty PFFS, ...) write nothing.
+- Overwriting a file with the same number of sectors rewrites only the changed sectors in place by default
+  (`OverwritePolicy::InPlace`). Choose `OverwritePolicy::CopyOnWrite` to keep the old file intact if the
+  operation is interrupted, at the cost of rewriting every sector of the file.
+- Before writing, the files are checked against the free sectors and directory entries, so a batch that
+  would run out of either halfway is refused before anything is written.
+
+### Writing the system area with ku
+
+The kernel cannot rewrite the system area it runs from. As WinPKu does, pfiedit sends a compressed image
+to SRAM and runs `ku`. pfiedit bundles `ku` rebuilt from the SDK's source with the LLVM S1C33 toolchain
+(`firmware/ku`; `--ku` or `PFIEDIT_KU` selects another build, such as the SDK's `sysdev/ku/ku.srf`).
+`ku` erases every sector it writes, so only the span of sectors that differ from the device is sent.
+
+Writing is done only when the P/ECE has restarted (or, when only fonts are written, when the bundled `ku`
+reports that it has finished), so that a forced write of the same data is not taken as done before `ku`
+has written it. The bundled `ku` writes only images that carry a mark pfiedit puts into the image header.
+[LICENSE-PIECE-SDK.md](LICENSE-PIECE-SDK.md) lists the changes made to the SDK's `ku`.
+
+### GUI screenshots and UI tests
 
 For development without a display, the `screenshot` feature renders the window offscreen
 (WGPU on Linux, e.g. with Mesa lavapipe; Metal on macOS) and enables UI tests that drive it with simulated
@@ -131,45 +197,10 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
-`rename`, `check`, `capture` (with a made-up screen) or `busy` (the PFFS pane while the device is busy), or the menu of a right click: `pc-menu` or `pffs-menu`.
+`rename`, `check`, `capture` (with a made-up screen) or `busy` (the PFFS pane while the device is busy), or
+the menu of a right click: `pc-menu` or `pffs-menu`.
 
-### Writing a PFI image to a device
-
-`write-pfi` (and *Device → Write PFI Image to the P/ECE…* in the GUI) writes a PFI image to a real device.
-In the GUI, a dialog first reads the device and shows what would change, lets you choose the parts to write,
-and keeps a log of the whole process. The emergency kernel in the
-first two sectors is never written, so the device can always be recovered.
-
-- The **system area** (kernel and fonts, `0xc02000` up to the PFFS) cannot be rewritten by the kernel that
-  runs from it. As WinPKu does, pfiedit sends a compressed image to SRAM and runs `ku`, the updater of the
-  P/ECE SDK. pfiedit bundles `ku` rebuilt from the SDK's source with the LLVM S1C33 toolchain
-  (`firmware/ku`; `--ku` or `PFIEDIT_KU` selects another build, such as the SDK's `sysdev/ku/ku.srf`).
-  The bundled `ku` is built into the pfiedit program and works only with pfiedit: it refuses images sent by
-  other tools such as WinPKu.
-  Press A on the P/ECE when `ku` asks
-  (or wait 10 seconds); the P/ECE restarts after the kernel has been written, and pfiedit reads the area
-  back to confirm it. Writing is done only when the P/ECE has restarted (or, when only fonts are written,
-  when the bundled `ku` reports that it has finished), so that a forced write of the same data is not taken
-  as done before `ku` has written it. `ku` erases every sector it writes, so only the span of sectors that differ from the
-  device is sent, and nothing at all when the system area is already the same.
-- The **PFFS** is written with the kernel's flash commands, sector by sector, skipping sectors that are
-  already the same. Every file on the device is replaced by the files of the image.
-
-To write a part that is already the same anyway, e.g. to refresh the flash, use `--force` (or *Write anyway*
-in the GUI, offered when a part is the same as the device): the whole system area is sent to `ku`, and every
-sector of the PFFS is erased and written again. This wears the flash, so it is never done by default.
-
-The image must have the same flash size and PFFS location as the device. The emergency kernel has no flash
-commands: with it, only the system area can be written (then write the PFFS after the normal kernel is back).
-
-## USB setup
-
-- **Windows**: install the WinUSB driver for `PIECE PME-001` with [Zadig](https://zadig.akeo.ie/)
-  (the same setup as [pieceif-libusb](https://github.com/autch/pieceif-libusb)).
-- **Linux**: copy `dist/linux/60-piece.rules` to `/etc/udev/rules.d/`.
-- **macOS**: no setup should be needed (not yet verified).
-
-## Tests
+### Tests
 
 ```sh
 cargo test
