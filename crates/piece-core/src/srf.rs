@@ -1,3 +1,8 @@
+// Portions of this file are derived from the P/ECE SDK (tools/isd/isdsub.c),
+// Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc., and are redistributed under the
+// terms described in LICENSE-PIECE-SDK.md. AQUAPLUS is not responsible for this software.
+// The remaining parts are under the MIT License.
+
 //! Extract the sections to load into memory from an SRF33 object (.srf).
 //!
 //! The file is read the same way as `readfile_srf()` in isd (P/ECE SDK `tools/isd/isdsub.c`).

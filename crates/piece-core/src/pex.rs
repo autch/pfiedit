@@ -1,3 +1,8 @@
+// Portions of this file are derived from the P/ECE SDK (include/piece.h),
+// Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc., and are redistributed under the
+// terms described in LICENSE-PIECE-SDK.md. AQUAPLUS is not responsible for this software.
+// The remaining parts are under the MIT License.
+
 //! Reading the header, title and icon of a .pex (P/ECE executable).
 //!
 //! The header is `pffsFileHEADER` from `piece.h` of the P/ECE SDK (24 bytes, little-endian).

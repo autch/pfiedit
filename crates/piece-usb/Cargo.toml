@@ -4,7 +4,7 @@ description = "USB access to a real P/ECE (pieceif protocol) using nusb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "MIT AND LicenseRef-PIECE-SDK"
 
 [dependencies]
 piece-core.workspace = true

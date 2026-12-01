@@ -80,6 +80,12 @@ cargo test
 
 ## ライセンス
 
-[The Unlicense](https://unlicense.org/)（パブリックドメイン）。
-PFFS・USB プロトコル・`.srf` の扱いは、P/ECE SDK の `sysdev/pcekn/file.c`、`tools/isd/pieceif.c`、
-`tools/isd/isdsub.c` を参考に新たに書いたものです。
+pfiedit は、P/ECE SDK 由来の部分を除いて [MIT License](LICENSE) です。
+
+一部のファイルには、P/ECE SDK のソース（`sysdev/pcekn/file.c`、`tools/isd/pieceif.c`、
+`tools/isd/isdsub.c`、`include/piece.h`。Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.）を
+元にしたコードが含まれます。これらの部分は、アクアプラスが定める「付属ソースを元にしたプログラムの再配布の扱いについて」に
+従って再配布しています。対象のファイルと条件の全文は [LICENSE-PIECE-SDK.md](LICENSE-PIECE-SDK.md) にあります。
+
+**本ソフトウェアにより P/ECE や PC に不具合が発生しても、その責任をアクアプラスに求めないでください。
+本ソフトウェアについてアクアプラスに問い合わせないでください。**

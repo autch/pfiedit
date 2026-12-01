@@ -1,3 +1,8 @@
+// Portions of this file are derived from the P/ECE SDK (sysdev/pcekn/file.c, tools/isd/isdsub.c and include/piece.h),
+// Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc., and are redistributed under the
+// terms described in LICENSE-PIECE-SDK.md. AQUAPLUS is not responsible for this software.
+// The remaining parts are under the MIT License.
+
 //! PFFS (P/ECE Flash File System).
 //!
 //! The first sector of the PFFS (`pffs_top`) is the master block, holding a signature, 96 directory entries and 496 FAT entries.

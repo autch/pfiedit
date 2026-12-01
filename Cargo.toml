@@ -6,7 +6,7 @@ members = ["crates/piece-core", "crates/piece-usb", "crates/pfiedit-cli"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-license = "Unlicense"
+license = "MIT"
 
 [workspace.dependencies]
 piece-core = { path = "crates/piece-core" }

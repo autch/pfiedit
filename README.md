@@ -84,6 +84,12 @@ Additional checks against real PFI images and the C tools are enabled with envir
 
 ## License
 
-[The Unlicense](https://unlicense.org/) (public domain).
-The handling of the PFFS, the USB protocol and `.srf` files was newly written with reference to
-`sysdev/pcekn/file.c`, `tools/isd/pieceif.c` and `tools/isd/isdsub.c` of the P/ECE SDK.
+pfiedit is under the [MIT License](LICENSE), except for the parts derived from the P/ECE SDK.
+
+Some files contain code derived from the P/ECE SDK (`sysdev/pcekn/file.c`, `tools/isd/pieceif.c`,
+`tools/isd/isdsub.c` and `include/piece.h`, Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.).
+Those parts are redistributed under the terms set by AQUAPLUS for programs based on the P/ECE sources.
+[LICENSE-PIECE-SDK.md](LICENSE-PIECE-SDK.md) lists the affected files and quotes the terms.
+
+**AQUAPLUS Co., Ltd. is not responsible for any problem this software causes to your P/ECE or PC.
+Do not contact AQUAPLUS about this software.**
