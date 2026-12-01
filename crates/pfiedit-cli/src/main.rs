@@ -6,7 +6,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use piece_core::pex::PexInfo;
 use piece_core::program::Program;
-use piece_core::{Flash, FlashSize, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, suggest_name, validate_name};
+use piece_core::{
+    Flash, FlashSize, MAX_DIR, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, sector_count, suggest_name,
+    validate_name,
+};
 use piece_usb::Piece;
 
 #[derive(Parser)]
@@ -19,6 +22,16 @@ struct Cli {
     /// PFI image to operate on. Without this option, the P/ECE connected via USB is used
     #[arg(short, long, global = true, value_name = "PFI")]
     image: Option<PathBuf>,
+
+    /// P/ECE to use when several are connected: its number or USB location from `pfiedit devices`
+    #[arg(
+        short,
+        long,
+        global = true,
+        value_name = "N|LOCATION",
+        conflicts_with = "image"
+    )]
+    device: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -104,7 +117,7 @@ enum Target {
 }
 
 impl Target {
-    fn open(image: Option<&Path>) -> Result<Self> {
+    fn open(image: Option<&Path>, device: Option<&str>) -> Result<Self> {
         match image {
             Some(path) => {
                 let pfi = PfiImage::load(path).with_context(|| format!("cannot open {}", path.display()))?;
@@ -114,7 +127,7 @@ impl Target {
                 })
             }
             None => {
-                let piece = Piece::open_first()?;
+                let piece = Piece::open_selected(device)?;
                 if piece.is_emergency_kernel() {
                     eprintln!("note: the device is running the emergency kernel; the PFFS is not available");
                 }
@@ -169,11 +182,13 @@ fn run(cli: Cli) -> Result<()> {
             format,
         } => return mkpfi(&all_bin, &output, size, format),
         Command::Devices => return devices(),
-        Command::Run { program, no_run } => return run_program(cli.image.as_deref(), &program, no_run),
+        Command::Run { program, no_run } => {
+            return run_program(cli.image.as_deref(), cli.device.as_deref(), &program, no_run);
+        }
         _ => {}
     }
 
-    let mut target = Target::open(cli.image.as_deref())?;
+    let mut target = Target::open(cli.image.as_deref(), cli.device.as_deref())?;
     match cli.command {
         Command::Info => info(&mut target)?,
         Command::Ls => ls(&mut target)?,
@@ -233,7 +248,7 @@ fn run(cli: Cli) -> Result<()> {
 
 /// Transfer a program to the device. The file is read and checked before connecting, so that a bad file
 /// is reported even when no device is attached.
-fn run_program(image: Option<&Path>, path: &Path, no_run: bool) -> Result<()> {
+fn run_program(image: Option<&Path>, device: Option<&str>, path: &Path, no_run: bool) -> Result<()> {
     let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let prog = Program::parse(&data).with_context(|| format!("cannot load {}", path.display()))?;
     if image.is_some() {
@@ -247,7 +262,7 @@ fn run_program(image: Option<&Path>, path: &Path, no_run: bool) -> Result<()> {
             seg.data.len()
         );
     }
-    let mut target = Target::open(None)?;
+    let mut target = Target::open(None, device)?;
     target.usb()?.load_program(&prog, !no_run)?;
     println!(
         "transferred {} ({}, {} bytes){}",
@@ -269,17 +284,7 @@ fn info(target: &mut Target) -> Result<()> {
         return Ok(());
     }
     match target.pffs() {
-        Ok(p) => {
-            let used: u64 = p.files().iter().map(|f| f.size as u64).sum();
-            println!(
-                "{} files, {} bytes used, {} of {} sectors free ({} KiB)",
-                p.files().len(),
-                used,
-                p.free_sectors(),
-                p.capacity_sectors(),
-                p.free_sectors() * SECTOR_SIZE / 1024
-            );
-        }
+        Ok(p) => println!("{}", usage(&p)),
         Err(e) => println!("PFFS: {e}"),
     }
     Ok(())
@@ -288,7 +293,7 @@ fn info(target: &mut Target) -> Result<()> {
 fn ls(target: &mut Target) -> Result<()> {
     let mut pffs = target.pffs()?;
     let files = pffs.files();
-    println!("{:>3}  {:<12} {:>8}  Title", "#", "Name", "Size");
+    println!("{:>3}  {:<12} {:>8} {:>4}  Title", "#", "Name", "Size", "Sec");
     for f in &files {
         let title = if f.name.ends_with(".pex") {
             pffs.read_file_head(&f.name, SECTOR_SIZE)
@@ -299,15 +304,30 @@ fn ls(target: &mut Target) -> Result<()> {
         } else {
             String::new()
         };
-        println!("{:>3}  {:<12} {:>8}  {title}", f.index, f.name, f.size);
+        let sectors = sector_count(f.size as usize);
+        println!(
+            "{:>3}  {:<12} {:>8} {sectors:>4}  {title}",
+            f.index, f.name, f.size
+        );
     }
-    println!(
-        "{} files, {} sectors ({} bytes) free",
-        files.len(),
-        pffs.free_sectors(),
-        pffs.free_sectors() * SECTOR_SIZE
-    );
+    println!("{}", usage(&pffs));
     Ok(())
+}
+
+/// Free space in the units that limit what fits: whole 4 KiB sectors and directory entries.
+fn usage<F: Flash>(p: &Pffs<F>) -> String {
+    let files = p.files();
+    let used: u64 = files.iter().map(|f| f.size as u64).sum();
+    format!(
+        "{} files ({} bytes); {} of {} sectors free ({} KiB); {} of {} directory entries free",
+        files.len(),
+        used,
+        p.free_sectors(),
+        p.capacity_sectors(),
+        p.free_sectors() * SECTOR_SIZE / 1024,
+        p.free_entries(),
+        MAX_DIR
+    )
 }
 
 fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: bool) -> Result<()> {
@@ -340,6 +360,7 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
 
     // Write everything in one batch so that the master block is rewritten only once.
     let mut pffs = target.pffs()?;
+    pffs.check_fit(jobs.iter().map(|(_, n, d)| (n.as_str(), d.len())))?;
     pffs.batch(|b| {
         for (path, pffs_name, data) in &jobs {
             b.write_file(pffs_name, data)?;
@@ -406,7 +427,19 @@ fn devices() -> Result<()> {
         println!("no P/ECE connected");
     }
     for (i, d) in list.iter().enumerate() {
-        println!("#{i}: bus {} port {:?}", d.bus_id(), d.port_chain());
+        // Opening the device shows which one it is; it fails while another program is using it.
+        let desc = match Piece::open(d) {
+            Ok(p) => {
+                let si = p.sysinfo();
+                if si.is_emergency_kernel() {
+                    "emergency kernel".to_string()
+                } else {
+                    format!("BIOS v{}", SystemInfo::version_string(si.bios_ver))
+                }
+            }
+            Err(e) => format!("cannot open: {e}"),
+        };
+        println!("#{i}  {:<12} {desc}", d.location());
     }
     Ok(())
 }

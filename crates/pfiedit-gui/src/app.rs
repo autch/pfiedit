@@ -10,9 +10,13 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use piece_core::{MAX_DIR, sector_count};
+use piece_usb::DeviceEntry;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
 
@@ -56,6 +60,8 @@ pub struct PfiEditor {
     pc_selected: BTreeSet<usize>,
     status: SharedString,
     busy: bool,
+    pc_scroll: UniformListScrollHandle,
+    pffs_scroll: UniformListScrollHandle,
 }
 
 const ROW_HEIGHT: f32 = 48.;
@@ -76,6 +82,8 @@ impl PfiEditor {
             pc_selected: BTreeSet::new(),
             status: "Open a PFI image or connect a P/ECE.".into(),
             busy: false,
+            pc_scroll: UniformListScrollHandle::new(),
+            pffs_scroll: UniformListScrollHandle::new(),
         };
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
@@ -92,9 +100,17 @@ impl PfiEditor {
         this
     }
 
+    #[cfg(test)]
+    pub fn status_text(&self) -> String {
+        self.status.to_string()
+    }
+
     fn set_pc_dir(&mut self, dir: PathBuf) {
         match backend::list_dir(&dir) {
             Ok(entries) => {
+                if dir != self.pc_dir {
+                    self.pc_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
                 self.pc_entries = entries;
                 self.pc_dir = dir;
                 self.pc_selected.clear();
@@ -169,12 +185,96 @@ impl PfiEditor {
         .detach();
     }
 
-    fn connect(&mut self, cx: &mut Context<Self>) {
-        self.run("Connecting to the P/ECE", cx, |slot| {
+    /// Connect to a P/ECE. With several connected, ask which one; those open in other windows are left out.
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let list = match backend::devices() {
+            Ok(list) => list,
+            Err(e) => {
+                self.status = format!("Error: {e:#}").into();
+                cx.notify();
+                return;
+            }
+        };
+        let mine = self.snapshot.as_ref().and_then(|s| s.location.clone());
+        let mut available: Vec<DeviceEntry> = Vec::new();
+        let mut elsewhere = Vec::new();
+        for d in list {
+            let loc = d.entry.location();
+            if d.in_use && Some(&loc) != mine.as_ref() {
+                elsewhere.push(loc);
+            } else {
+                available.push(d.entry);
+            }
+        }
+        match available.len() {
+            0 => {
+                self.status = if elsewhere.is_empty() {
+                    "No P/ECE found (check that it is connected via USB).".into()
+                } else {
+                    "Every connected P/ECE is already open in another window.".into()
+                };
+                cx.notify();
+            }
+            1 => self.connect_to(available.remove(0), cx),
+            _ => {
+                let labels: Vec<String> = available
+                    .iter()
+                    .map(|d| format!("USB {}", d.location()))
+                    .collect();
+                let mut buttons: Vec<&str> = labels.iter().map(String::as_str).collect();
+                buttons.push("Cancel");
+                let mut detail = "P/ECEs are told apart by the USB port they are plugged into.".to_string();
+                if !elsewhere.is_empty() {
+                    detail.push_str(&format!(
+                        " Already open in another window: {}.",
+                        elsewhere.join(", ")
+                    ));
+                }
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("{} P/ECEs are connected. Which one?", available.len()),
+                    Some(&detail),
+                    &buttons,
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    let Ok(ix) = answer.await else { return };
+                    if ix >= available.len() {
+                        return;
+                    }
+                    let entry = available.swap_remove(ix);
+                    this.update(cx, |this, cx| this.connect_to(entry, cx)).ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn connect_to(&mut self, entry: DeviceEntry, cx: &mut Context<Self>) {
+        let label = format!("Connecting to the P/ECE at USB {}", entry.location());
+        self.run(&label, cx, move |slot| {
             *slot = None; // release a previous connection first
-            *slot = Some(Source::connect()?);
+            *slot = Some(Source::connect(&entry)?);
             Ok(None)
         });
+    }
+
+    /// Another window, e.g. for a second P/ECE.
+    fn new_window(&mut self, cx: &mut Context<Self>) {
+        let start = StartOptions {
+            image: None,
+            dir: Some(self.pc_dir.clone()),
+        };
+        let bounds = size(px(960.), px(600.));
+        if let Err(e) = gpui_kit::open_window(crate::window_options(bounds, true), cx, move |window, cx| {
+            cx.new(|cx| PfiEditor::new(start, window, cx))
+        }) {
+            self.status = format!("Error: {e:#}").into();
+            cx.notify();
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -306,7 +406,7 @@ impl PfiEditor {
                     .label("Connect P/ECE")
                     .small()
                     .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
             )
             .child(
                 Button::new("close")
@@ -343,6 +443,14 @@ impl PfiEditor {
                     .small()
                     .disabled(busy || self.selected.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("new-window")
+                    .icon(Icon::new(IconName::Plus))
+                    .small()
+                    .tooltip("New window (e.g. for another P/ECE)")
+                    .on_click(cx.listener(|this, _, _, cx| this.new_window(cx))),
             )
             .child(
                 Button::new("refresh")
@@ -399,7 +507,9 @@ impl PfiEditor {
                 div()
                     .id("pc-drop")
                     .test_support()
+                    .relative()
                     .flex_1()
+                    .overflow_hidden()
                     .drag_over::<DraggedPffsFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(|this, files: &DraggedPffsFiles, _, cx| {
                         let dir = this.pc_dir.clone();
@@ -413,8 +523,10 @@ impl PfiEditor {
                                 range.map(|ix| this.pc_row(ix, cx)).collect::<Vec<_>>()
                             }),
                         )
+                        .track_scroll(&self.pc_scroll)
                         .h_full(),
-                    ),
+                    )
+                    .child(Scrollbar::vertical(&self.pc_scroll).mode(ScrollbarMode::Always)),
             )
     }
 
@@ -448,7 +560,8 @@ impl PfiEditor {
             .flex()
             .items_center()
             .gap_2()
-            .px_2()
+            .pl_2()
+            .pr_4() // room for the overlay scrollbar
             .h(px(PC_ROW_HEIGHT))
             .text_sm()
             .when(selected, |d| d.bg(theme.list_active))
@@ -502,9 +615,11 @@ impl PfiEditor {
                     range.map(|ix| this.pffs_row(ix, cx)).collect::<Vec<_>>()
                 }),
             )
+            .track_scroll(&self.pffs_scroll)
             .h_full()
             .into_any_element(),
         };
+        let has_list = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
         div()
             .id("pffs-pane")
             .flex()
@@ -528,7 +643,9 @@ impl PfiEditor {
                 div()
                     .id("pffs-drop")
                     .test_support()
+                    .relative()
                     .flex_1()
+                    .overflow_hidden()
                     .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drop_target))
                     .drag_over::<DraggedPcFiles>(|s, _, _, cx| s.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -537,7 +654,10 @@ impl PfiEditor {
                     .on_drop(cx.listener(|this, files: &DraggedPcFiles, _, cx| {
                         this.write_paths(files.0.clone(), cx)
                     }))
-                    .child(body),
+                    .child(body)
+                    .when(has_list, |d| {
+                        d.child(Scrollbar::vertical(&self.pffs_scroll).mode(ScrollbarMode::Always))
+                    }),
             )
     }
 
@@ -577,7 +697,8 @@ impl PfiEditor {
             .flex()
             .items_center()
             .gap_3()
-            .px_2()
+            .pl_2()
+            .pr_4() // room for the overlay scrollbar
             .h(px(ROW_HEIGHT))
             .when(selected, |d| d.bg(theme.list_active))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
@@ -605,9 +726,16 @@ impl PfiEditor {
             )
             .child(
                 div()
-                    .text_sm()
+                    .flex()
+                    .flex_col()
+                    .items_end()
                     .text_color(theme.muted_foreground)
-                    .child(format_size(file.size as u64)),
+                    .child(div().text_sm().child(format_size(file.size as u64)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(plural(sector_count(file.size as usize), "sector")),
+                    ),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 Self::click_select(&mut this.selected, ix, ev.modifiers(), cx);
@@ -625,6 +753,15 @@ impl PfiEditor {
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        // Files take whole 4 KiB sectors and one directory entry each, so both are shown: a file can fail to
+        // fit although the free bytes would suffice.
+        let limit_color = |free: usize| {
+            if free == 0 {
+                theme.danger
+            } else {
+                theme.muted_foreground
+            }
+        };
         let usage = self
             .snapshot
             .as_ref()
@@ -633,11 +770,19 @@ impl PfiEditor {
                 let used = s.capacity_sectors - s.free_sectors;
                 (
                     used as f32 * 100. / s.capacity_sectors as f32,
-                    format!(
-                        "{} KiB free of {} KiB",
-                        s.free_sectors * 4,
-                        s.capacity_sectors * 4
-                    ),
+                    div()
+                        .id("sector-usage")
+                        .text_color(limit_color(s.free_sectors))
+                        .child(format!(
+                            "{}/{} sectors free ({} KiB)",
+                            s.free_sectors,
+                            s.capacity_sectors,
+                            s.free_sectors * 4
+                        )),
+                    div()
+                        .id("entry-usage")
+                        .text_color(limit_color(s.free_entries))
+                        .child(format!("{}/{MAX_DIR} entries free", s.free_entries)),
                 )
             });
         div()
@@ -656,9 +801,10 @@ impl PfiEditor {
                     .text_color(theme.muted_foreground)
                     .child(self.status.clone()),
             )
-            .when_some(usage, |d, (percent, text)| {
-                d.child(div().w(px(160.)).child(Progress::new("usage").value(percent)))
-                    .child(div().text_color(theme.muted_foreground).child(text))
+            .when_some(usage, |d, (percent, sectors, entries)| {
+                d.child(div().w(px(120.)).child(Progress::new("usage").value(percent)))
+                    .child(sectors)
+                    .child(entries)
             })
     }
 }
@@ -738,5 +884,13 @@ fn file_icon(name: &str) -> IconName {
         "pmd" | "mod" | "xm" | "s3m" => IconName::Music,
         "pid" | "pgd" | "psp" => IconName::Image,
         _ => IconName::File,
+    }
+}
+
+fn plural(n: usize, unit: &str) -> String {
+    if n == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{n} {unit}s")
     }
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Modifiers, TestAppContext, px, size};
 use piece_core::{FlashSize, Pffs, PfiImage};
 
 use crate::app::{PfiEditor, StartOptions};
@@ -97,4 +97,36 @@ async fn deleting_asks_for_confirmation(cx: &mut TestAppContext) {
     })
     .await;
     assert!(files_in(&image).is_empty());
+}
+
+#[gpui_kit::test]
+async fn files_that_fit_by_bytes_but_not_by_sectors_are_refused(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("nofit");
+    // Leave exactly one free sector, then try to write two 10-byte files (two sectors).
+    {
+        let mut pffs = Pffs::open(PfiImage::load(&image).unwrap()).unwrap();
+        let fill = (pffs.free_sectors() - 1) * piece_core::SECTOR_SIZE;
+        pffs.write_file("big.dat", &vec![0x55; fill]).unwrap();
+        pffs.into_inner().save(&image).unwrap();
+    }
+    std::fs::remove_file(pc.join("hello.txt")).unwrap();
+    std::fs::write(pc.join("a.txt"), [1; 10]).unwrap();
+    std::fs::write(pc.join("b.txt"), [2; 10]).unwrap();
+    let before = std::fs::read(&image).unwrap();
+
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pc-row", 0usize), cx);
+        window.click_with_modifiers(("pc-row", 1usize), Modifiers::shift(), cx);
+        window.drag_to(("pc-row", 0usize), "pffs-drop", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Error")
+    })
+    .await;
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.contains("2 sectors needed, 1 free"), "{status}");
+    assert_eq!(std::fs::read(&image).unwrap(), before, "nothing may be written");
 }

@@ -3,18 +3,50 @@
 //! Everything here is blocking (USB transfers can take seconds), so the GUI calls it from a background
 //! thread through a shared [`Shared`] handle.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 use piece_core::pex::{ICON_SIZE, PexInfo};
 use piece_core::{Flash, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, suggest_name, validate_name};
-use piece_usb::Piece;
+use piece_usb::{DeviceEntry, Piece};
 
 /// What is open.
 pub enum Source {
     Image { path: PathBuf, pfi: PfiImage },
-    Device(Box<Piece>),
+    Device(OpenDevice),
+}
+
+/// USB locations of the devices open in this process (each window can have one open).
+static OPEN_DEVICES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A device opened by one of the windows. It is marked as in use until dropped.
+pub struct OpenDevice(Box<Piece>);
+
+impl Drop for OpenDevice {
+    fn drop(&mut self) {
+        OPEN_DEVICES.lock().unwrap().remove(self.0.location());
+    }
+}
+
+/// A connected P/ECE that could be opened.
+pub struct DeviceChoice {
+    pub entry: DeviceEntry,
+    /// Already open in another window of this process.
+    pub in_use: bool,
+}
+
+/// List connected P/ECEs, marking those already open in this process.
+pub fn devices() -> Result<Vec<DeviceChoice>> {
+    let open = OPEN_DEVICES.lock().unwrap();
+    Ok(piece_usb::list_devices()?
+        .into_iter()
+        .map(|entry| DeviceChoice {
+            in_use: open.contains(&entry.location()),
+            entry,
+        })
+        .collect())
 }
 
 /// The open source, shared between the UI thread and background tasks.
@@ -29,14 +61,16 @@ impl Source {
         })
     }
 
-    pub fn connect() -> Result<Self> {
-        Ok(Source::Device(Box::new(Piece::open_first()?)))
+    pub fn connect(entry: &DeviceEntry) -> Result<Self> {
+        let piece = Piece::open(entry)?;
+        OPEN_DEVICES.lock().unwrap().insert(piece.location().to_string());
+        Ok(Source::Device(OpenDevice(Box::new(piece))))
     }
 
     fn flash(&mut self) -> &mut dyn Flash {
         match self {
             Source::Image { pfi, .. } => pfi,
-            Source::Device(p) => p.as_mut(),
+            Source::Device(d) => d.0.as_mut(),
         }
     }
 
@@ -47,13 +81,23 @@ impl Source {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
-            Source::Device(p) if p.is_emergency_kernel() => "P/ECE (emergency kernel)".into(),
-            Source::Device(_) => "P/ECE (USB)".into(),
+            Source::Device(d) if d.0.is_emergency_kernel() => {
+                format!("P/ECE at USB {} (emergency kernel)", d.0.location())
+            }
+            Source::Device(d) => format!("P/ECE at USB {}", d.0.location()),
         }
     }
 
     pub fn is_device(&self) -> bool {
         matches!(self, Source::Device(_))
+    }
+
+    /// USB location of an open device.
+    pub fn location(&self) -> Option<String> {
+        match self {
+            Source::Device(d) => Some(d.0.location().to_string()),
+            Source::Image { .. } => None,
+        }
     }
 
     /// Changes to a PFI image are saved right away, so that an image behaves like a device.
@@ -84,10 +128,13 @@ pub struct FileRow {
 pub struct Snapshot {
     pub description: String,
     pub is_device: bool,
+    /// USB location of an open device.
+    pub location: Option<String>,
     pub sysinfo: SystemInfo,
     pub files: Vec<FileRow>,
     pub free_sectors: usize,
     pub capacity_sectors: usize,
+    pub free_entries: usize,
     /// Why the PFFS cannot be shown (unformatted, emergency kernel, ...).
     pub pffs_error: Option<String>,
 }
@@ -96,14 +143,17 @@ pub struct Snapshot {
 pub fn snapshot(src: &mut Source) -> Snapshot {
     let description = src.describe();
     let is_device = src.is_device();
+    let location = src.location();
     let sysinfo = *src.flash().sysinfo();
     let mut snap = Snapshot {
         description,
         is_device,
+        location,
         sysinfo,
         files: Vec::new(),
         free_sectors: 0,
         capacity_sectors: 0,
+        free_entries: 0,
         pffs_error: None,
     };
     if sysinfo.is_emergency_kernel() {
@@ -120,6 +170,7 @@ pub fn snapshot(src: &mut Source) -> Snapshot {
     };
     snap.free_sectors = pffs.free_sectors();
     snap.capacity_sectors = pffs.capacity_sectors();
+    snap.free_entries = pffs.free_entries();
     for f in pffs.files() {
         let info = f
             .name
@@ -193,6 +244,8 @@ pub fn write_files(src: &mut Source, paths: &[PathBuf]) -> Result<Report> {
     }
     let wear = {
         let mut pffs = Pffs::open(src.flash())?;
+        // Fail before writing anything if the files need more sectors or directory entries than are free.
+        pffs.check_fit(jobs.iter().map(|(n, d)| (n.as_str(), d.len())))?;
         pffs.batch(|b| {
             for (name, data) in &jobs {
                 b.write_file(name, data)?;

@@ -39,6 +39,9 @@ pub enum Error {
     #[error("not enough free space ({needed} sectors needed, {free} free)")]
     NoSpace { needed: usize, free: usize },
 
+    #[error("the files do not fit ({0})")]
+    WontFit(crate::pffs::Space),
+
     #[error("broken FAT chain ({name}: {detail})")]
     BrokenChain { name: String, detail: String },
 

@@ -39,7 +39,16 @@ sector (typical), so pfiedit tries hard to avoid unnecessary erases:
 - Overwriting a file with the same number of sectors rewrites only the changed sectors in place by default
   (`OverwritePolicy::InPlace`). Choose `OverwritePolicy::CopyOnWrite` to keep the old file intact if the
   operation is interrupted, at the cost of rewriting every sector of the file.
+- Before writing, the files are checked against the free sectors and directory entries, so a batch that
+  would run out of either halfway is refused before anything is written.
 - The CLI reports how many sectors were erased and programmed after each operation.
+
+### Free space
+
+Every file takes whole 4 KiB sectors (even an empty one takes a directory entry), and the PFFS has only
+96 directory entries. Especially on a 2 MiB flash, many small files can run out of sectors or entries while
+plenty of bytes seem free. `info`, `ls` and the GUI therefore show free sectors and free directory entries,
+and `ls` and the GUI show how many sectors each file takes.
 
 ## Usage
 
@@ -55,7 +64,13 @@ pfiedit ls                              # without -i, the device connected via U
 pfiedit rip piece.pfi                   # dump the device's flash into a PFI image
 pfiedit run hello.elf                   # transfer a program (.srf or ELF) and run it
 pfiedit capture screen.pgm              # screen capture
+pfiedit devices                         # list connected P/ECEs with their number and USB location
+pfiedit -d 3-1.4 ls                     # choose one when several are connected (or -d 1)
 ```
+
+With several P/ECEs connected, commands for a device need `-d`: the kernel reports no USB serial number,
+so units are told apart only by the USB port they are plugged into (`3-1.4` is bus 3, port 1, then port 4 of
+a hub). The location stays the same as long as the device stays in the same port.
 
 The emulator (`piece-emu-system`) writes flash changes back to the PFI file while it runs,
 so do not edit a PFI image that is open in the emulator.
@@ -70,6 +85,10 @@ The window shows a folder of the PC on the left and the PFFS of a PFI image or a
 with `.pex` titles and icons. Files are moved by drag and drop between the panes, from the OS file manager
 into the PFFS pane, and from the PFFS pane out to the OS file manager (Wayland and macOS), or with the toolbar.
 Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
+
+Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
+USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
+image and a device. A device open in one window is not offered in the others.
 
 Building the GUI needs Rust 1.100 or later. On Linux, the X11 and Wayland development packages are needed
 as well (on Debian/Ubuntu: `libxkbcommon-x11-dev`, `libwayland-dev`, `libvulkan-dev` and friends).

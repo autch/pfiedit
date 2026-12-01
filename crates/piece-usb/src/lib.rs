@@ -67,6 +67,12 @@ pub enum Error {
     #[error("no P/ECE found (check that it is connected via USB)")]
     NotFound,
 
+    #[error("{0} P/ECEs are connected; choose one by its number or location (see `pfiedit devices`)")]
+    Ambiguous(usize),
+
+    #[error("no P/ECE matches \"{0}\" (see `pfiedit devices`)")]
+    NoMatch(String),
+
     #[error("cannot open the P/ECE{hint}", hint = permission_hint())]
     Open(#[source] nusb::Error),
 
@@ -130,12 +136,61 @@ impl From<Error> for piece_core::Error {
     }
 }
 
-/// List connected P/ECE devices.
-pub fn list_devices() -> Result<Vec<nusb::DeviceInfo>> {
-    Ok(nusb::list_devices()
+/// A connected P/ECE, not opened yet.
+///
+/// The kernel reports no USB serial number, so devices can only be told apart by where they are plugged in.
+#[derive(Debug, Clone)]
+pub struct DeviceEntry {
+    pub info: nusb::DeviceInfo,
+}
+
+impl DeviceEntry {
+    /// The USB port path, such as `3-1.4` (bus 3, port 1, then port 4 of a hub). It stays the same while the
+    /// device is plugged into the same port, also across reconnects and reboots of the P/ECE.
+    pub fn location(&self) -> String {
+        location_of(&self.info)
+    }
+}
+
+fn location_of(info: &nusb::DeviceInfo) -> String {
+    let ports: Vec<String> = info.port_chain().iter().map(|p| p.to_string()).collect();
+    format!("{}-{}", info.bus_id(), ports.join("."))
+}
+
+/// List connected P/ECE devices, sorted by location so that the numbering is stable.
+pub fn list_devices() -> Result<Vec<DeviceEntry>> {
+    let mut list: Vec<DeviceEntry> = nusb::list_devices()
         .wait()?
         .filter(|d| d.vendor_id() == VENDOR_ID && d.product_id() == PRODUCT_ID)
-        .collect())
+        .map(|info| DeviceEntry { info })
+        .collect();
+    list.sort_by_key(|d| (d.info.bus_id().to_string(), d.info.port_chain().to_vec()));
+    Ok(list)
+}
+
+/// Pick a device by its number in [`list_devices`] (`0`, `#1`, ...) or by its location (`3-1.4`).
+/// Without a selector, the only connected device is used; more than one is an error, so that a command
+/// is never sent to the wrong device.
+pub fn select_device(list: Vec<DeviceEntry>, selector: Option<&str>) -> Result<DeviceEntry> {
+    let locations: Vec<String> = list.iter().map(DeviceEntry::location).collect();
+    let ix = select_index(&locations, selector)?;
+    Ok(list.into_iter().nth(ix).unwrap())
+}
+
+fn select_index(locations: &[String], selector: Option<&str>) -> Result<usize> {
+    match (locations.len(), selector) {
+        (0, _) => Err(Error::NotFound),
+        (1, None) => Ok(0),
+        (n, None) => Err(Error::Ambiguous(n)),
+        (_, Some(sel)) => {
+            let by_index = sel.strip_prefix('#').unwrap_or(sel).parse::<usize>().ok();
+            locations
+                .iter()
+                .position(|l| l == sel)
+                .or(by_index.filter(|&i| i < locations.len()))
+                .ok_or_else(|| Error::NoMatch(sel.to_string()))
+        }
+    }
 }
 
 /// A connected P/ECE.
@@ -146,16 +201,18 @@ pub struct Piece {
     sysinfo: SystemInfo,
     /// Nesting depth of begin_update/end_update (the application is stopped while it is non-zero)
     stop_depth: u32,
+    location: String,
 }
 
 impl Piece {
-    /// Open the first P/ECE found.
-    pub fn open_first() -> Result<Self> {
-        let info = list_devices()?.into_iter().next().ok_or(Error::NotFound)?;
-        Self::open(&info)
+    /// Open the P/ECE chosen by `selector` (see [`select_device`]).
+    pub fn open_selected(selector: Option<&str>) -> Result<Self> {
+        Self::open(&select_device(list_devices()?, selector)?)
     }
 
-    pub fn open(info: &nusb::DeviceInfo) -> Result<Self> {
+    pub fn open(entry: &DeviceEntry) -> Result<Self> {
+        let info = &entry.info;
+        let location = entry.location();
         let device = info.open().wait().map_err(Error::Open)?;
         if device.active_configuration().is_err() {
             let _ = device.set_configuration(1).wait();
@@ -169,9 +226,15 @@ impl Piece {
             ep_in,
             sysinfo: SystemInfo::from_bytes(&[0; 32]).unwrap(),
             stop_depth: 0,
+            location,
         };
         piece.refresh_version()?;
         Ok(piece)
+    }
+
+    /// The USB port path (see [`DeviceEntry::location`]).
+    pub fn location(&self) -> &str {
+        &self.location
     }
 
     pub fn sysinfo(&self) -> &SystemInfo {
@@ -532,5 +595,23 @@ impl Flash for Piece {
             self.app_start()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_selection() {
+        let locs = ["1-2".to_string(), "3-1.4".to_string()];
+        assert!(matches!(select_index(&[], None), Err(Error::NotFound)));
+        assert_eq!(select_index(&locs[..1], None).unwrap(), 0);
+        assert!(matches!(select_index(&locs, None), Err(Error::Ambiguous(2))));
+        assert_eq!(select_index(&locs, Some("1")).unwrap(), 1);
+        assert_eq!(select_index(&locs, Some("#0")).unwrap(), 0);
+        assert_eq!(select_index(&locs, Some("3-1.4")).unwrap(), 1);
+        assert!(matches!(select_index(&locs, Some("2")), Err(Error::NoMatch(_))));
+        assert!(matches!(select_index(&locs, Some("9-9")), Err(Error::NoMatch(_))));
     }
 }

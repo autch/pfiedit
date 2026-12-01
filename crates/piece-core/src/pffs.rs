@@ -327,6 +327,10 @@ impl MasterBlock {
         self.fat[..max_fat].iter().filter(|&&f| f == FAT_FREE).count()
     }
 
+    fn free_entries(&self) -> usize {
+        self.dir.iter().filter(|d| !d.is_used()).count()
+    }
+
     /// Follow the chain for as many sectors as the file size needs. Out-of-range sectors and loops are errors.
     fn chain_of(&self, d: &DirEntry, sectors_needed: usize, max_fat: usize) -> Result<Vec<u16>> {
         let broken = |detail: String| Error::BrokenChain {
@@ -379,6 +383,26 @@ pub enum OverwritePolicy {
     /// Always write to free sectors first, then switch over in the master block.
     /// The old file survives an interruption, but every sector of the file is rewritten.
     CopyOnWrite,
+}
+
+/// Free and needed sectors and directory entries for a planned write (see [`Pffs::check_fit`]). The free
+/// counts include what replaced files give back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub free_sectors: usize,
+    pub free_entries: usize,
+    pub needed_sectors: usize,
+    pub needed_entries: usize,
+}
+
+impl std::fmt::Display for Space {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} sectors needed, {} free; {} directory entries needed, {} free",
+            self.needed_sectors, self.free_sectors, self.needed_entries, self.free_entries
+        )
+    }
 }
 
 /// The PFFS on a flash.
@@ -498,6 +522,41 @@ impl<F: Flash> Pffs<F> {
 
     pub fn free_sectors(&self) -> usize {
         self.msb.free_sectors(self.max_fat)
+    }
+
+    /// Number of unused directory entries (out of [`MAX_DIR`]).
+    pub fn free_entries(&self) -> usize {
+        self.msb.free_entries()
+    }
+
+    /// Check whether files of these sizes can be written (replacing files with the same name) before writing
+    /// anything, so that a batch that would run out of sectors or directory entries halfway does not wear
+    /// the flash for nothing. Each file takes whole 4 KiB sectors, so the byte count alone can be misleading.
+    pub fn check_fit<'a>(&self, files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<Space> {
+        let mut last: Vec<(&str, usize)> = Vec::new();
+        for (name, len) in files {
+            match last.iter_mut().find(|(n, _)| *n == name) {
+                Some(e) => e.1 = len,
+                None => last.push((name, len)),
+            }
+        }
+        let mut space = Space {
+            free_sectors: self.free_sectors(),
+            free_entries: self.free_entries(),
+            needed_sectors: 0,
+            needed_entries: 0,
+        };
+        for (name, len) in last {
+            space.needed_sectors += sector_count(len);
+            match self.msb.find_index(name) {
+                Some(i) => space.free_sectors += self.msb.chain_lenient(&self.msb.dir[i], self.max_fat).len(),
+                None => space.needed_entries += 1,
+            }
+        }
+        if space.needed_entries > space.free_entries || space.needed_sectors > space.free_sectors {
+            return Err(Error::WontFit(space));
+        }
+        Ok(space)
     }
 
     /// Total number of sectors available for files (excluding system and out-of-range sectors).
@@ -802,6 +861,49 @@ mod tests {
         all[8..28].copy_from_slice(b"Piece Kernel Program");
         let pfi = PfiImage::from_all_bin(&all, FlashSize::K512).unwrap();
         Pffs::format(pfi).unwrap()
+    }
+
+    #[test]
+    fn check_fit_counts_sectors_and_entries() {
+        let mut p = blank_pffs();
+        let free = p.free_sectors();
+        assert_eq!(p.free_entries(), MAX_DIR);
+        p.write_file("a.dat", &[1; 5000]).unwrap(); // 2 sectors
+        assert_eq!(p.free_entries(), MAX_DIR - 1);
+
+        // 1 byte still takes a whole sector.
+        let s = p.check_fit([("b.dat", 1)]).unwrap();
+        assert_eq!((s.needed_sectors, s.needed_entries), (1, 1));
+        // Replacing a file gives its sectors back and needs no new entry.
+        let s = p.check_fit([("a.dat", 4096 * (free - 1))]).unwrap();
+        assert_eq!((s.free_sectors, s.needed_entries), (free, 0));
+        // The last of duplicate names counts.
+        assert!(p.check_fit([("c.dat", 4096 * free), ("c.dat", 1)]).is_ok());
+        // Small files that fit by bytes but not by sectors.
+        let many: Vec<String> = (0..free - 1).map(|i| format!("f{i}")).collect();
+        assert!(matches!(
+            p.check_fit(many.iter().map(|n| (n.as_str(), 10))),
+            Err(Error::WontFit(_))
+        ));
+        // Too many files for the directory.
+        let mut p = blank_pffs();
+        p.batch(|b| {
+            for i in 0..MAX_DIR {
+                b.write_file(&format!("e{i}"), &[])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(p.free_entries(), 0);
+        let e = p.check_fit([("x", 0)]).unwrap_err();
+        assert!(matches!(
+            e,
+            Error::WontFit(Space {
+                needed_entries: 1,
+                free_entries: 0,
+                ..
+            })
+        ));
     }
 
     #[test]

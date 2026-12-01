@@ -19,7 +19,7 @@ pub use flash::{
 };
 pub use pffs::{
     Batch, DirEntry, FAT_END, FAT_FREE, FAT_INVALID, FAT_SYSTEM, FileEntry, MAX_DIR, MAX_FAT, MasterBlock,
-    NameError, OverwritePolicy, PFFS_SIGNATURE, Pffs, Problem, Severity, suggest_name, validate_name,
+    NameError, OverwritePolicy, PFFS_SIGNATURE, Pffs, Problem, Severity, Space, suggest_name, validate_name,
 };
 pub use pfi::{FlashSize, PFI_IMAGE_OFFSET, PFI_SIGNATURE, PfiImage};
 pub use sysinfo::SystemInfo;
