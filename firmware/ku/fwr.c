@@ -178,6 +178,17 @@ static void nmi_off( void )
 }
 
 
+// pfiedit: D12 "Set Mode" without SoftConnect (as disconnect_USB() of the kernel does)
+#define D12_COMMAND ((volatile unsigned char *)0x400004)
+#define D12_DATA ((volatile unsigned char *)0x400000)
+
+static void usb_soft_disconnect( void )
+{
+	*D12_COMMAND = 0xf3;		// Set Mode
+	*D12_DATA = 0x00;		// configuration: SoftConnect off
+	*D12_DATA = 0x40 | 0x0b;	// clock: SET_TO_ONE | 4 MHz
+}
+
 int FlashWrite( int mode )
 {
 	pffsFileHEADER *pfh = (pffsFileHEADER *)DATATOP;
@@ -228,6 +239,11 @@ int FlashWrite( int mode )
 	DISABLE;
 	LEDOFF;
 	nmi_off();
+
+	// pfiedit: when the kernel is rewritten, drop the USB connection before writing (SoftConnect off on
+	// the D12), so that the host sees the device leave. Restarting by jumping to the reset vector does not
+	// reset the D12, and otherwise the host may keep talking to a device that no longer knows its address.
+	if ( !nores ) usb_soft_disconnect();
 
 
 	Zin.ptr = (unsigned char *)(datap+2);

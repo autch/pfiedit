@@ -37,6 +37,8 @@ The sources are the SDK's, with these changes (marked with `pfiedit:` comments):
 - `boot.c`: the application header is marked `__attribute__((used))` so that the compiler keeps it.
 - `fwr.c`: the jump to the reset vector after the update is written in C, because the LLVM assembler has no
   `xld.w` pseudo-instruction.
+- `fwr.c`: when the kernel is rewritten, the USB connection is dropped (SoftConnect off on the D12) before
+  writing, so that the host sees the device leave and enumerates it again after the restart.
 - All files: the trailing end-of-file character (0x1a) was removed.
 
 The Japanese comments and messages are kept in their original encoding (Shift_JIS), because the messages

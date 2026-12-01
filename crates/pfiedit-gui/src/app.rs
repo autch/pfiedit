@@ -107,7 +107,7 @@ impl PfiEditor {
         this
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "screenshot"))]
     pub fn status_text(&self) -> String {
         self.status.to_string()
     }
