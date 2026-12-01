@@ -142,9 +142,18 @@ impl CaptureDialog {
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(levels) = self.levels.clone() else { return };
         let name = format!("piece{:03}.png", self.count);
-        let path = cx.prompt_for_new_path(&self.dir, Some(&name));
+        let dir = self.dir.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else { return };
+            let answer = crate::app::prompt_save_path(&this, cx, dir, &name).await;
+            let (path, message) = crate::app::describe_save_answer(answer);
+            let Some(path) = path else {
+                this.update(cx, |this, cx| {
+                    this.status = message.unwrap_or_default().into();
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
             let result = backend::lcd_png(&levels, 1).and_then(|png| {
                 std::fs::write(&path, png)
                     .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))

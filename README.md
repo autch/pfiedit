@@ -105,7 +105,8 @@ Changes to a PFI image are saved immediately, just as they are applied immediate
 The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
 *Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`) and
 *Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
-is active (its header is underlined); F2 and Delete work only while the PFFS pane is active.
+is active (its header is underlined); F2 and Delete work only while the PFFS pane is active. While the
+device is being accessed over USB, the PFFS pane is dimmed and shows a spinner with what is going on.
 
 *Device* has *Run Program…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
 click menu), *Capture Screen…* (`capture`; shows the screen and saves it as a PNG), *Save Flash as PFI Image…*
@@ -130,7 +131,7 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
-`rename`, `check` or `capture` (with a made-up screen), or the menu of a right click: `pc-menu` or `pffs-menu`.
+`rename`, `check`, `capture` (with a made-up screen) or `busy` (the PFFS pane while the device is busy), or the menu of a right click: `pc-menu` or `pffs-menu`.
 
 ### Writing a PFI image to a device
 

@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -154,6 +155,13 @@ impl PfiEditor {
     #[cfg(all(test, feature = "screenshot"))]
     pub fn open_capture_dialog_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         CaptureDialog::open(&cx.entity(), self.shared.clone(), self.pc_dir.clone(), window, cx);
+    }
+
+    #[cfg(all(test, feature = "screenshot"))]
+    pub fn pretend_device_for_test(&mut self) {
+        if let Some(s) = &mut self.snapshot {
+            s.is_device = true;
+        }
     }
 
     #[cfg(all(test, feature = "screenshot"))]
@@ -422,6 +430,17 @@ impl PfiEditor {
         WriteImageDialog::open_sample(&cx.entity(), window, cx);
     }
 
+    /// Look as while the device is busy, for screenshots of the busy overlay.
+    #[cfg(feature = "screenshot")]
+    pub fn show_sample_busy(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.snapshot {
+            s.is_device = true;
+        }
+        self.busy = true;
+        self.status = "Reading the flash… 384 / 2048 KiB".into();
+        cx.notify();
+    }
+
     /// Open the capture dialog with a made-up screen, for screenshots.
     #[cfg(feature = "screenshot")]
     pub fn open_sample_capture_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -465,9 +484,14 @@ impl PfiEditor {
         if !self.device_ready(cx) {
             return;
         }
-        let path = cx.prompt_for_new_path(&self.pc_dir, Some("piece.pfi"));
+        self.status = "Choose where to save the PFI image…".into();
+        cx.notify();
+        let dir = self.pc_dir.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else { return };
+            let chosen = prompt_save_path(&this, cx, dir, "piece.pfi").await;
+            let Ok(Some(path)) = this.update(cx, |this, cx| this.chosen_path(chosen, cx)) else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 let live = this.live_status.clone();
                 this.run("Reading the flash", cx, move |slot| {
@@ -484,6 +508,17 @@ impl PfiEditor {
             .ok();
         })
         .detach();
+    }
+
+    /// The answer of a "Save" file dialog. A cancel or a failure of the dialog is shown in the status bar,
+    /// so that the command does not seem to do nothing.
+    pub(crate) fn chosen_path(&mut self, answer: SaveAnswer, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let (path, status) = describe_save_answer(answer);
+        if let Some(status) = status {
+            self.status = status.into();
+            cx.notify();
+        }
+        path
     }
 
     /// Choose a program (.srf or ELF) and run it on the device.
@@ -575,10 +610,10 @@ impl PfiEditor {
                 Ok(1) => piece_core::FlashSize::M2,
                 _ => return,
             };
-            let Ok(path) = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some("piece.pfi"))) else {
+            let chosen = prompt_save_path(&this, cx, dir, "piece.pfi").await;
+            let Ok(Some(out)) = this.update(cx, |this, cx| this.chosen_path(chosen, cx)) else {
                 return;
             };
-            let Ok(Ok(Some(out))) = path.await else { return };
             this.update(cx, |this, cx| {
                 this.run("Creating the image", cx, move |slot| {
                     let mut message = backend::make_pfi(&all_bin, size, &out)?;
@@ -1490,6 +1525,7 @@ impl PfiEditor {
         let has_list = self.snapshot.as_ref().is_some_and(|s| s.pffs_error.is_none());
         div()
             .id("pffs-pane")
+            .relative()
             .track_focus(&self.pffs_focus)
             .key_context(PFFS_PANE_CONTEXT)
             .on_mouse_down(
@@ -1529,6 +1565,55 @@ impl PfiEditor {
                     .when(has_list, |d| {
                         d.child(Scrollbar::vertical(&self.pffs_scroll).mode(ScrollbarMode::Always))
                     }),
+            )
+            .when(self.device_busy(), |d| d.child(self.busy_overlay(cx)))
+    }
+
+    /// Whether the device is being accessed (or connected to): the PFFS pane is covered meanwhile. Work on a
+    /// PFI image is quick, so it does not cover the pane.
+    fn device_busy(&self) -> bool {
+        self.busy && !self.snapshot.as_ref().is_some_and(|s| !s.is_device)
+    }
+
+    /// Covers the PFFS pane while the device is busy: dims it, shows a spinner and what is going on, and takes
+    /// the pointer so that nothing in the pane can be clicked or dropped onto.
+    fn busy_overlay(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("pffs-busy")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(theme.background.opacity(0.6))
+            // The message sits on a card, so that the dimmed list does not show through the text.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .max_w(relative(0.8))
+                    .px_6()
+                    .py_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .shadow_lg()
+                    .child(Spinner::new().large().color(theme.primary))
+                    .child(div().text_sm().text_center().child(self.status.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Accessing the P/ECE over USB. Do not disconnect it."),
+                    ),
             )
     }
 
@@ -1881,4 +1966,47 @@ fn show_problems(problems: Vec<Problem>, window: &mut Window, cx: &mut App) {
                     }),
             )
     });
+}
+
+/// The answer of a "Save" file dialog: the path chosen (`None` when cancelled), or what to show when the
+/// dialog failed (empty when the window has gone and nothing is to be shown).
+pub(crate) type SaveAnswer = Result<Option<PathBuf>, String>;
+
+/// Ask where to save a file, starting in `dir`.
+///
+/// On Windows the dialog fails with E_INVALIDARG (0x80070057) for some folders, e.g. on a network drive
+/// mapped to a letter (`X:\\src` of a Samba share): gpui canonicalizes the folder into a UNC path that the
+/// shell does not accept. The folder is only a starting point, so the dialog is then opened again without it.
+pub(crate) async fn prompt_save_path<T: 'static>(
+    entity: &WeakEntity<T>,
+    cx: &mut impl AppContext,
+    dir: PathBuf,
+    name: &str,
+) -> SaveAnswer {
+    let mut first_error = None;
+    for dir in [dir, PathBuf::new()] {
+        let Ok(answer) = entity.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(name))) else {
+            return Err(String::new());
+        };
+        match answer.await {
+            Ok(Ok(path)) => return Ok(path),
+            Ok(Err(e)) if first_error.is_none() => first_error = Some(format!("{e:#}")),
+            Ok(Err(e)) => return Err(format!("Error: the file dialog failed: {e:#}")),
+            Err(_) => return Err("Error: the file dialog was closed without an answer.".into()),
+        }
+    }
+    Err(format!(
+        "Error: the file dialog failed: {}",
+        first_error.unwrap_or_default()
+    ))
+}
+
+/// The path chosen in a "Save" file dialog, or what to show when there is none.
+pub(crate) fn describe_save_answer(answer: SaveAnswer) -> (Option<PathBuf>, Option<String>) {
+    match answer {
+        Ok(Some(path)) => (Some(path), None),
+        Ok(None) => (None, Some("Cancelled.".into())),
+        Err(e) if e.is_empty() => (None, None),
+        Err(e) => (None, Some(e)),
+    }
 }

@@ -476,3 +476,45 @@ async fn the_capture_dialog_opens_from_an_action(cx: &mut TestAppContext) {
     // Without a device the capture fails, and the editor is free again.
     assert_eq!(view.read_with(cx, |v, _| v.status_text()), "Ready");
 }
+
+#[gpui_kit::test]
+async fn the_pffs_pane_is_covered_while_the_device_is_busy(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("busy");
+    let (handle, view) = open(cx, &image, &pc);
+    // A PFI image is not covered.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("pffs-busy").is_none());
+        view.update(cx, |v, cx| v.show_sample_busy(cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("pffs-busy").is_some(),
+            "covered while the device is busy"
+        );
+        // Clicks do not reach the rows under the cover.
+        window.click("pffs-busy", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn save_flash_asks_for_a_path_then_reads_the_device(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("rip");
+    let (handle, view) = open(cx, &image, &pc);
+    let out = pc.join("ripped.pfi");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Pretend a device is open, so that the action gets as far as the device.
+        view.update(cx, |v, _| v.pretend_device_for_test());
+        window.dispatch_action(Box::new(crate::menus::SaveFlashAsPfi), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Error")
+    })
+    .await;
+    let status = view.read_with(cx, |v, _| v.status_text());
+    assert!(status.contains("connect a P/ECE first"), "{status}");
+}

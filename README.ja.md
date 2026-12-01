@@ -104,6 +104,7 @@ OS のファイルマネージャから PC ペインにフォルダをドロッ�
 *Rename…*（`mv`。F2 キーでも可）、*Delete…*（Delete キーでも可）、*Information…*（`info`）、*Check…*（`check`）、
 *Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
 最後にクリックしたペインがアクティブになり、見出しに下線が付きます。F2 と Delete キーは、PFFS ペインがアクティブなときだけ働きます。
+USB で実機にアクセスしている間は、PFFS ペインを薄く覆い、スピナーと作業の内容を表示します。
 
 *Device* メニューには *Run Program…*（`run`。PC ペインの `.srf` と `.elf` は右クリックの *Run on the P/ECE* でも可）、
 *Capture Screen…*（`capture`。画面を表示し、PNG で保存）、*Save Flash as PFI Image…*（`rip`）、
@@ -129,7 +130,7 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` を付けると、スクリーンショットの前にダイアログを開きます。値は `write`（見本の計画つき）、
-`info`、`rename`、`check`、`capture`（見本の画面つき）、または右クリックのメニューの `pc-menu`、`pffs-menu` です。
+`info`、`rename`、`check`、`capture`（見本の画面つき）、`busy`（実機にアクセス中の PFFS ペイン）、または右クリックのメニューの `pc-menu`、`pffs-menu` です。
 
 ### PFI イメージを実機へ書き込む
 

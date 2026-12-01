@@ -29,7 +29,7 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
         })
         .context("cannot open an offscreen window")?;
     // PFIEDIT_SCREENSHOT_DIALOG opens a dialog: `write` (with a made-up plan), `info`, `rename` (of the first
-    // file), `check` or `capture` (a made-up screen); or the menu of a right click: `pc-menu` (on the last PC entry) or `pffs-menu`.
+    // file), `check` or `capture` (a made-up screen); `busy` (the PFFS pane while the device is busy); or the menu of a right click: `pc-menu` (on the last PC entry) or `pffs-menu`.
     if let Ok(which) = std::env::var("PFIEDIT_SCREENSHOT_DIALOG") {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -47,9 +47,10 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
                 }
                 "pffs-menu" => window.right_click(("pffs-row", 0usize), cx),
                 "capture" => view.update(cx, |v, cx| v.open_sample_capture_dialog(window, cx)),
+                "busy" => view.update(cx, |v, cx| v.show_sample_busy(cx)),
                 other => {
                     eprintln!(
-                        "unknown dialog {other:?} (write, info, rename, check, capture, pc-menu, pffs-menu)"
+                        "unknown dialog {other:?} (write, info, rename, check, capture, busy, pc-menu, pffs-menu)"
                     )
                 }
             }
