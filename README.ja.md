@@ -141,7 +141,7 @@ GUI のダイアログは、まず実機を読んで何が変わるかを示し�
 - **システム領域**（カーネルとフォント。`0xc02000` から PFFS の手前まで）は、そこで動いているカーネル自身には
   書き換えられません。WinPKu と同じく、圧縮したイメージを SRAM に送り、P/ECE SDK の更新プログラム `ku`
   を実行します。pfiedit は、SDK の ku のソースを LLVM S1C33 ツールチェーンでビルドし直したものを同梱しています
-  （`firmware/ku`。SDK の `sysdev/ku/ku.srf` など別のビルドを使うには `--ku` か `PFIEDIT_KU` で指定）。`ku` が求めたら P/ECE の A ボタンを
+  （`firmware/ku`。SDK の `sysdev/ku/ku.srf` など別のビルドを使うには `--ku` か `PFIEDIT_KU` で指定）。同梱の `ku` は pfiedit のプログラムに組み込んであり、pfiedit 専用です。WinPKu などほかのツールが送ったイメージは書きません。`ku` が求めたら P/ECE の A ボタンを
   押してください（10 秒待っても進みます）。カーネルを書き終えると P/ECE は再起動し、pfiedit は書いた範囲を
   読み戻して確かめます。完了とみなすのは、P/ECE が再起動したとき（フォントだけを書くときは、同梱の `ku` が書き終えたと
   知らせたとき）です。同じ内容を強制して書くときに、`ku` が書く前に完了と判定しないためです。`ku` は書き込む範囲のセクタをすべて消去するので、実機と違うセクタの範囲だけを送り、
@@ -181,6 +181,7 @@ cargo test
 | `PFIEDIT_ELF2SRF` | piece-toolchain-llvm の `elf2srf.py` のパス。`PFIEDIT_TEST_ELF` の各 ELF を `.srf` に変換し、両者が同じアドレスに同じバイト列を置くことを確かめる |
 | `PFIEDIT_EMU`、`PFIEDIT_EMU_PFI` | `piece-emu-system` と PFI イメージ。同梱の ku を更新イメージと一緒に `startup.pex` としてイメージの複製に入れてエミュレータで動かし、ku が書いたフラッシュを確かめる。緊急カーネルと PFFS は変わってはならない |
 | `PFIEDIT_EMU_SOURCE` | 上と組み合わせて、システム領域の書き込み元にする PFI イメージ。ku がカーネルを書き換えてリセットする場合を試す（指定しないとフォント領域の 1 バイトを変える） |
+| `PFIEDIT_EMU_UNMARKED` | 上と組み合わせて、pfiedit の印を付けずに（WinPKu と同じように）イメージを送る。ku は何も書いてはならない |
 | `PFIEDIT_SDK` | P/ECE SDK のディレクトリ。ppack が作った `update/all.img` を展開して `update/all.bin` と比べ、pfiedit が `all.bin` から作るイメージも同じ内容に展開されることを確かめる |
 
 ## ライセンス

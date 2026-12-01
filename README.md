@@ -144,6 +144,8 @@ first two sectors is never written, so the device can always be recovered.
   runs from it. As WinPKu does, pfiedit sends a compressed image to SRAM and runs `ku`, the updater of the
   P/ECE SDK. pfiedit bundles `ku` rebuilt from the SDK's source with the LLVM S1C33 toolchain
   (`firmware/ku`; `--ku` or `PFIEDIT_KU` selects another build, such as the SDK's `sysdev/ku/ku.srf`).
+  The bundled `ku` is built into the pfiedit program and works only with pfiedit: it refuses images sent by
+  other tools such as WinPKu.
   Press A on the P/ECE when `ku` asks
   (or wait 10 seconds); the P/ECE restarts after the kernel has been written, and pfiedit reads the area
   back to confirm it. Writing is done only when the P/ECE has restarted (or, when only fonts are written,
@@ -184,6 +186,7 @@ Additional checks against real PFI images and the C tools are enabled with envir
 | `PFIEDIT_ELF2SRF` | Path to `elf2srf.py` from piece-toolchain-llvm. Each ELF in `PFIEDIT_TEST_ELF` is converted to an `.srf`, and both must load the same bytes at the same addresses |
 | `PFIEDIT_EMU`, `PFIEDIT_EMU_PFI` | `piece-emu-system` and a PFI image. The bundled ku is run on the emulator (packed with an update image as `startup.pex` of a copy of the image), and the flash it writes is checked; the emergency kernel and the PFFS must stay untouched |
 | `PFIEDIT_EMU_SOURCE` | With the above: a PFI image whose system area is written, so that ku rewrites the kernel and resets (otherwise a byte in the font area is changed) |
+| `PFIEDIT_EMU_UNMARKED` | With the above: send the image without pfiedit's mark, as WinPKu would; ku must write nothing |
 | `PFIEDIT_SDK` | The P/ECE SDK directory. `update/all.img` (made by ppack) is decoded and compared with `update/all.bin`, and the image pfiedit builds from `all.bin` is checked to decode to the same data |
 
 ## License

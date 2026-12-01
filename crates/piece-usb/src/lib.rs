@@ -905,7 +905,9 @@ impl Piece {
             span
         };
         let top = update::SYSTEM_TOP + span.start as u32;
-        let image = update::pack_image(top, &data[span.clone()]);
+        let mut image = update::pack_image(top, &data[span.clone()]);
+        // The bundled ku refuses images without this mark (it is meant only for pfiedit).
+        update::mark_for_pfiedit_ku(&mut image);
         if image.len() > update::IMAGE_MAX {
             return Err(Error::ImageTooLarge {
                 len: image.len(),

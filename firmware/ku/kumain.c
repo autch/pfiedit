@@ -257,6 +257,12 @@ static char *msg[] = {
 	// [5]
 	"‘‚«‚İ’†\n"
 	,
+	// [6] pfiedit: the image was not sent by pfiedit
+	"‚±‚Ìku‚Ípfieditê—p‚Å‚·\n"
+	"\n"
+	"WinPKu‚È‚Ç‚Å‚Í\n"
+	"g‚¦‚Ü‚¹‚ñ"
+	,
 };
 
 
@@ -300,7 +306,12 @@ void gra_ope( void )
 			stat++;
 			break;
 		case 1:
-			if ( FlashWrite(1) ) stat = 4; else stat++;
+			// pfiedit: 3 is an image that pfiedit did not send; nothing is written then
+			switch ( FlashWrite(1) ) {
+				case 0: stat++; break;
+				case 3: stat = 6; break;
+				default: stat = 4; break;
+			}
 			break;
 		case 2:
 			FlashWrite(2);
@@ -320,7 +331,8 @@ void pceAppInit( void )
 	pceLCDSetBuffer( vbuff );
 	pceLCDDispStart();
 	pceAppSetProcPeriod( 100 );
-	stat = 0;
+	// pfiedit: refuse an image that pfiedit did not send right away, before asking for the A button
+	stat = ( FlashWrite(0) == 3 ) ? 6 : 0;
 	gra_start();
 }
 

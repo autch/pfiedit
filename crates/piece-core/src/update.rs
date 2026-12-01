@@ -64,6 +64,16 @@ pub fn pack_image(top_adrs: u32, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What pfiedit puts into the reserved field (`resv2`) of the image header, `"PFED"` in memory. The `ku`
+/// bundled with pfiedit writes only images that carry it, so that it cannot be used by WinPKu or other
+/// tools (whose images, made by `ppack -e`, leave the field 0). The SDK's `ku` ignores the field.
+pub const PFIEDIT_KU_MAGIC: u32 = u32::from_le_bytes(*b"PFED");
+
+/// Mark an image made by [`pack_image`] as sent by pfiedit (see [`PFIEDIT_KU_MAGIC`]).
+pub fn mark_for_pfiedit_ku(image: &mut [u8]) {
+    image[8..12].copy_from_slice(&PFIEDIT_KU_MAGIC.to_le_bytes());
+}
+
 fn deflate(data: &[u8]) -> Vec<u8> {
     let mut z = Compress::new_with_window_bits(Compression::new(6), true, WINDOW_BITS);
     let mut out = Vec::with_capacity(data.len() / 2 + 64);
@@ -134,7 +144,13 @@ mod tests {
         assert_eq!(&img[24..30], b"pcekn\0");
         // zlib header with a 1 KiB window (CINFO = 2)
         assert_eq!(img[40] >> 4, 2);
-        assert_eq!(unpack_image(&img).unwrap(), (SYSTEM_TOP, data));
+        assert_eq!(unpack_image(&img).unwrap(), (SYSTEM_TOP, data.clone()));
+        // The mark goes into resv2 and leaves the image readable.
+        let mut marked = img.clone();
+        mark_for_pfiedit_ku(&mut marked);
+        assert_eq!(&marked[8..12], b"PFED");
+        assert_eq!(PFIEDIT_KU_MAGIC, 0x4445_4650);
+        assert_eq!(unpack_image(&marked).unwrap(), (SYSTEM_TOP, data));
         let mut broken = img.clone();
         *broken.last_mut().unwrap() ^= 1;
         assert!(unpack_image(&broken).is_err());

@@ -185,6 +185,8 @@ static void nmi_off( void )
 // pfiedit: what ku writes over the 'X' of the image header when the flash has been written. The string
 // tells pfiedit that this ku does so (the SDK's ku.srf does not).
 #define PFIEDIT_DONE_MARK 'D'
+// pfiedit: what pfiedit puts into resv2 of the image header ("PFED" in memory).
+#define PFIEDIT_KU_MAGIC 0x44454650UL
 __attribute__((used)) const char pfiedit_ku_features[] = "pfiedit-ku:done-mark";
 
 static void usb_soft_disconnect( void )
@@ -213,6 +215,16 @@ int FlashWrite( int mode )
 
 	if ( pfh->mark != 'X' ) {
 		return 2;
+	}
+
+	// pfiedit: this ku only writes images sent by pfiedit, which puts PFIEDIT_KU_MAGIC into the reserved
+	// field of the header (ppack -e leaves it 0). It is not meant for WinPKu or other tools.
+	if ( pfh->resv2 != PFIEDIT_KU_MAGIC ) {
+		return 3;
+	}
+	// pfiedit: mode 0 only checks the header (when ku starts)
+	if ( mode == 0 ) {
+		return 0;
 	}
 
 	nores = ( pfh->top_adrs >= 0xc10000 );

@@ -6,12 +6,14 @@
 //!
 //! Runs when `PFIEDIT_EMU` points to `piece-emu-system` and `PFIEDIT_EMU_PFI` to a PFI image. The system
 //! area of `PFIEDIT_EMU_SOURCE` (another PFI image) is written if set, which rewrites the kernel and resets
-//! the device; otherwise a byte in the font area is changed, which ku writes without a reset.
+//! the device; otherwise a byte in the font area is changed, which ku writes without a reset. With
+//! `PFIEDIT_EMU_UNMARKED` set, the image lacks the mark pfiedit adds (as with WinPKu), and ku must not
+//! write it.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-use piece_core::update::{IMAGE_ADDR, SYSTEM_TOP, changed_span, pack_image};
+use piece_core::update::{IMAGE_ADDR, SYSTEM_TOP, changed_span, mark_for_pfiedit_ku, pack_image};
 use piece_core::{FLASH_TOP, Flash, Pffs, PfiImage};
 
 fn system_area(pfi: &PfiImage) -> Vec<u8> {
@@ -40,7 +42,12 @@ fn bundled_ku_writes_the_system_area_on_the_emulator() {
         }
     };
     let span = changed_span(&before, &after).expect("the source has the same system area");
-    let image = pack_image(SYSTEM_TOP + span.start as u32, &after[span.clone()]);
+    let mut image = pack_image(SYSTEM_TOP + span.start as u32, &after[span.clone()]);
+    // With PFIEDIT_EMU_UNMARKED, the image is sent as WinPKu would (as made by ppack -e); ku must refuse it.
+    let unmarked = std::env::var_os("PFIEDIT_EMU_UNMARKED").is_some();
+    if !unmarked {
+        mark_for_pfiedit_ku(&mut image);
+    }
 
     let mut sram = vec![0u8; (IMAGE_ADDR - 0x10_0000) as usize + image.len()];
     for s in &piece_usb::bundled_ku().segments {
@@ -77,10 +84,17 @@ fn bundled_ku_writes_the_system_area_on_the_emulator() {
     eprintln!("emulator: {status}");
 
     let result = PfiImage::load(&pfi_path).unwrap();
-    assert!(
-        system_area(&result) == after,
-        "the system area was not written as expected"
-    );
+    if unmarked {
+        assert!(
+            system_area(&result) == before,
+            "ku wrote an image that pfiedit did not mark"
+        );
+    } else {
+        assert!(
+            system_area(&result) == after,
+            "the system area was not written as expected"
+        );
+    }
     assert!(
         result.data()[..(SYSTEM_TOP - FLASH_TOP) as usize] == emergency_before,
         "the emergency kernel was touched"

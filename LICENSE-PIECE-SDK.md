@@ -42,6 +42,10 @@ The sources are the SDK's, with these changes (marked with `pfiedit:` comments):
 - `fwr.c`: after writing the flash, the first byte of the image in SRAM (the `'X'` of its header) is
   overwritten with `'D'`, and the string `pfiedit-ku:done-mark` tells pfiedit that this `ku` does so. This
   lets pfiedit tell that `ku` has finished when the flash already held the same data.
+- `fwr.c`, `kumain.c`: `ku` writes only images that carry the mark pfiedit puts into the reserved field of
+  the header (`resv2` = `"PFED"`); for any other image, such as one sent by WinPKu, it writes nothing and
+  shows that it is for pfiedit only, as soon as it starts. This `ku` is part of pfiedit and is not meant to
+  be used by other tools; it is bundled inside the pfiedit program, not distributed as a file of its own.
 - All files: the trailing end-of-file character (0x1a) was removed.
 
 The Japanese comments and messages are kept in their original encoding (Shift_JIS), because the messages
