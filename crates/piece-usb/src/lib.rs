@@ -246,9 +246,10 @@ pub enum UpdateEvent {
     Lost,
     /// The device was opened again after it was lost.
     Reconnected,
-    /// The device is listed but does not respond, so its USB port was reset to make the host enumerate it
-    /// again (ku restarts the kernel by jumping to the reset vector, which the host may not notice).
-    PortReset,
+    /// The device is listed but cannot be opened. `reset` tells whether its USB port was reset to make the
+    /// host enumerate it again (not possible with WinUSB on Windows). Unplugging and plugging the device in
+    /// again has the same effect; the wait goes on.
+    NotResponding { error: String, reset: bool },
     /// The flash was read back but still differs from the image, from this address on.
     Differs { addr: u32 },
 }
@@ -274,6 +275,7 @@ pub fn finish_system_update(
     let mut connected = Some(piece);
     let mut failed_opens = 0;
     let mut last_diff = None;
+    let mut last_open_error = None;
     loop {
         std::thread::sleep(Duration::from_secs(1));
         event(UpdateEvent::Waiting {
@@ -288,15 +290,21 @@ pub fn finish_system_update(
                     Ok(p) => {
                         event(UpdateEvent::Reconnected);
                         failed_opens = 0;
+                        last_open_error = None;
                         connected = Some(p);
                     }
-                    Err(_) => {
+                    Err(e) => {
                         failed_opens += 1;
-                        if failed_opens >= OPEN_TRIES_BEFORE_RESET {
-                            failed_opens = 0;
-                            if let Ok(dev) = entry.info.open().wait() {
-                                event(UpdateEvent::PortReset);
-                                let _ = dev.reset().wait();
+                        if failed_opens % OPEN_TRIES_BEFORE_RESET == 0 {
+                            let reset = entry
+                                .info
+                                .open()
+                                .wait()
+                                .is_ok_and(|dev| dev.reset().wait().is_ok());
+                            let error = error_chain(&e);
+                            if last_open_error.as_ref() != Some(&error) {
+                                last_open_error = Some(error.clone());
+                                event(UpdateEvent::NotResponding { error, reset });
                             }
                         }
                     }
@@ -331,13 +339,32 @@ pub fn finish_system_update(
     }
 }
 
+/// An error with its causes, on one line.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        s.push_str(": ");
+        s.push_str(&c.to_string());
+        cur = c.source();
+    }
+    s
+}
+
 impl std::fmt::Display for UpdateEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             UpdateEvent::Waiting { secs } => write!(f, "waiting for ku… {secs} s"),
             UpdateEvent::Lost => write!(f, "the P/ECE stopped responding (writing or restarting)"),
             UpdateEvent::Reconnected => write!(f, "reconnected to the P/ECE"),
-            UpdateEvent::PortReset => write!(f, "the P/ECE does not respond; resetting its USB port"),
+            UpdateEvent::NotResponding { error, reset } => {
+                write!(f, "the P/ECE is connected but cannot be opened: {error}")?;
+                if *reset {
+                    write!(f, " (its USB port was reset)")
+                } else {
+                    write!(f, " — unplug the USB cable and plug it in again")
+                }
+            }
             UpdateEvent::Differs { addr } => {
                 write!(f, "the flash still differs from the image at 0x{addr:06x}")
             }
