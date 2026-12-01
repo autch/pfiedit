@@ -161,6 +161,25 @@ pub struct SystemUpdate {
     pub image_len: usize,
     /// Whether the kernel is rewritten, so that the device resets when `ku` is done.
     pub resets: bool,
+    /// Whether `ku` marks the image in SRAM when it has written the flash (the bundled ku does, the SDK's
+    /// `ku.srf` does not); see [`KU_DONE_FEATURE`].
+    pub marks_done: bool,
+}
+
+/// Found in a `ku` that writes [`KU_DONE_MARK`] over the first byte of the image (the `'X'` of its
+/// header) once it has written the flash.
+pub const KU_DONE_FEATURE: &[u8] = b"pfiedit-ku:done-mark";
+
+/// What such a `ku` leaves at [`update::IMAGE_ADDR`] when it is done.
+pub const KU_DONE_MARK: u8 = b'D';
+
+/// Whether `ku` marks the image when it is done (see [`KU_DONE_FEATURE`]).
+pub fn ku_marks_done(ku: &Program) -> bool {
+    ku.segments.iter().any(|s| {
+        s.data
+            .windows(KU_DONE_FEATURE.len())
+            .any(|w| w == KU_DONE_FEATURE)
+    })
 }
 
 /// `ku`, the kernel updater of the P/ECE SDK (`sysdev/ku`), rebuilt with the LLVM S1C33 toolchain from
@@ -258,6 +277,10 @@ pub enum UpdateEvent {
 
 /// Wait until `ku` has written a system area update and check the result by reading it back.
 ///
+/// Reading back alone cannot tell that `ku` is done when the flash already held the same data (a forced
+/// write). So when the kernel is rewritten, the device must also have restarted (the connection was lost
+/// and opened again); otherwise a `ku` that [marks the image](KU_DONE_FEATURE) must have marked it.
+///
 /// `piece` is the connection used to start the update; when the device resets, the connection is lost
 /// and the device at the same USB `location` is opened again. `expected` is the data of `update.addr`.
 /// `event` receives progress. Returns the connection to use afterwards.
@@ -278,6 +301,8 @@ pub fn finish_system_update(
     let mut failed_opens = 0;
     let mut last_diff = None;
     let mut last_open_error = None;
+    // The connection used now was opened after the device restarted.
+    let mut restarted = false;
     loop {
         std::thread::sleep(Duration::from_secs(1));
         event(UpdateEvent::Waiting {
@@ -291,6 +316,7 @@ pub fn finish_system_update(
                 match Piece::open(&entry) {
                     Ok(p) => {
                         event(UpdateEvent::Reconnected);
+                        restarted = true;
                         failed_opens = 0;
                         last_open_error = None;
                         connected = Some(p);
@@ -314,14 +340,24 @@ pub fn finish_system_update(
             }
         }
         if let Some(p) = connected.as_mut() {
-            match p.read_mem(update.addr.start, &mut buf) {
-                Ok(()) if buf == expected => {
+            let finished = if update.resets {
+                Ok(restarted)
+            } else if update.marks_done {
+                let mut mark = [0u8; 1];
+                p.read_mem(update::IMAGE_ADDR, &mut mark)
+                    .map(|()| mark[0] == KU_DONE_MARK)
+            } else {
+                Ok(true)
+            };
+            match finished.and_then(|f| p.read_mem(update.addr.start, &mut buf).map(|()| f)) {
+                Ok(false) => {}
+                Ok(true) if buf == expected => {
                     let mut piece = connected.take().unwrap();
                     // After a reset the kernel may report a different SYSTEMINFO.
                     piece.refresh_version()?;
                     return Ok(piece);
                 }
-                Ok(()) => {
+                Ok(true) => {
                     let first = buf.iter().zip(expected).position(|(a, b)| a != b).unwrap_or(0);
                     let addr = update.addr.start + (first / SECTOR_SIZE * SECTOR_SIZE) as u32;
                     if last_diff != Some(addr) {
@@ -897,6 +933,7 @@ impl Piece {
             addr: top..update::SYSTEM_TOP + span.end as u32,
             image_len: image.len(),
             resets: top < update::KERNEL_END,
+            marks_done: ku_marks_done(ku),
         }))
     }
 
@@ -983,6 +1020,21 @@ mod tests {
         // pceAPPHEAD signature APPSIG_OLD ('iSmA'), as in the SDK's ku
         assert_eq!(&head.data[..4], b"iSmA");
         assert!(ku.segments.iter().all(|s| s.end() <= update::IMAGE_ADDR as u64));
+    }
+
+    #[test]
+    fn bundled_ku_marks_the_image_when_done() {
+        assert!(ku_marks_done(&bundled_ku()));
+        // A ku without the feature string (like the SDK's ku.srf) does not.
+        let mut ku = bundled_ku();
+        for s in &mut ku.segments {
+            for w in 0..s.data.len().saturating_sub(KU_DONE_FEATURE.len() - 1) {
+                if s.data[w..].starts_with(KU_DONE_FEATURE) {
+                    s.data[w] = b'?';
+                }
+            }
+        }
+        assert!(!ku_marks_done(&ku));
     }
 
     #[test]

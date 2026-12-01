@@ -146,7 +146,9 @@ first two sectors is never written, so the device can always be recovered.
   (`firmware/ku`; `--ku` or `PFIEDIT_KU` selects another build, such as the SDK's `sysdev/ku/ku.srf`).
   Press A on the P/ECE when `ku` asks
   (or wait 10 seconds); the P/ECE restarts after the kernel has been written, and pfiedit reads the area
-  back to confirm it. `ku` erases every sector it writes, so only the span of sectors that differ from the
+  back to confirm it. Writing is done only when the P/ECE has restarted (or, when only fonts are written,
+  when the bundled `ku` reports that it has finished), so that a forced write of the same data is not taken
+  as done before `ku` has written it. `ku` erases every sector it writes, so only the span of sectors that differ from the
   device is sent, and nothing at all when the system area is already the same.
 - The **PFFS** is written with the kernel's flash commands, sector by sector, skipping sectors that are
   already the same. Every file on the device is replaced by the files of the image.

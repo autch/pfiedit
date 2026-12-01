@@ -39,6 +39,9 @@ The sources are the SDK's, with these changes (marked with `pfiedit:` comments):
   `xld.w` pseudo-instruction.
 - `fwr.c`: when the kernel is rewritten, the USB connection is dropped (SoftConnect off on the D12) before
   writing, so that the host sees the device leave and enumerates it again after the restart.
+- `fwr.c`: after writing the flash, the first byte of the image in SRAM (the `'X'` of its header) is
+  overwritten with `'D'`, and the string `pfiedit-ku:done-mark` tells pfiedit that this `ku` does so. This
+  lets pfiedit tell that `ku` has finished when the flash already held the same data.
 - All files: the trailing end-of-file character (0x1a) was removed.
 
 The Japanese comments and messages are kept in their original encoding (Shift_JIS), because the messages

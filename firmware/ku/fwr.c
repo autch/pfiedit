@@ -182,6 +182,11 @@ static void nmi_off( void )
 #define D12_COMMAND ((volatile unsigned char *)0x400004)
 #define D12_DATA ((volatile unsigned char *)0x400000)
 
+// pfiedit: what ku writes over the 'X' of the image header when the flash has been written. The string
+// tells pfiedit that this ku does so (the SDK's ku.srf does not).
+#define PFIEDIT_DONE_MARK 'D'
+__attribute__((used)) const char pfiedit_ku_features[] = "pfiedit-ku:done-mark";
+
 static void usb_soft_disconnect( void )
 {
 	*D12_COMMAND = 0xf3;		// Set Mode
@@ -256,6 +261,10 @@ int FlashWrite( int mode )
 	Zout.fn.fls = DecodeProc1;
 
 	pceZlibExpand( &Zin, &Zout, WORKS );
+
+	// pfiedit: mark the image in SRAM as written, so that pfiedit can tell that ku has finished even when
+	// the flash already held the same data (a forced write) and when the device does not restart.
+	pfh->mark = PFIEDIT_DONE_MARK;
 
 	if ( nores ) {
 		ENABLE;
