@@ -1,0 +1,119 @@
+# Builds and tests pfiedit on Windows x64, Linux x64 and macOS arm64.
+# Pushing a tag v* also packages each build into a zip and attaches them to a GitHub release.
+# The zips contain the executables and documents only: ku is embedded in the executables and never
+# shipped as a file of its own.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental builds only add work and cache size in CI (rust-cache sets this too).
+  CARGO_INCREMENTAL: 0
+  # No debug info in dev and test builds: a smaller target directory to cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-2025
+            exe: .exe
+            test_args: ""
+          - name: linux-x64
+            os: ubuntu-24.04
+            exe: ""
+            # UI tests: offscreen rendering with Mesa lavapipe, driving the window with simulated input.
+            # Built together with the other tests, so the workspace is compiled for testing only once.
+            test_args: --features pfiedit-gui/screenshot
+          - name: macos-arm64
+            os: macos-26
+            exe: ""
+            test_args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the Linux libraries for the GUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-x11-dev libvulkan-dev \
+            mesa-vulkan-drivers
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked ${{ matrix.test_args }}
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin pfiedit --bin pfiedit-gui
+
+      - name: Package
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME}"; else version="${GITHUB_SHA::7}"; fi
+          dir="pfiedit-${version}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp target/release/pfiedit${{ matrix.exe }} target/release/pfiedit-gui${{ matrix.exe }} "$dir/"
+          cp README.md README.ja.md LICENSE LICENSE-PIECE-SDK.md "$dir/"
+          if [[ "$RUNNER_OS" == Linux ]]; then cp dist/linux/60-piece.rules "$dir/"; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "$dir.zip" "$dir" > /dev/null
+          else
+            zip -qr "$dir.zip" "$dir"
+          fi
+          echo "ZIP=$dir.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.ZIP }}
+          archive: false
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "$GITHUB_REF_NAME"
