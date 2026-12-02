@@ -52,6 +52,11 @@ The Japanese comments and messages are kept in their original encoding (Shift_JI
 are shown on the P/ECE.
 The parts of these files that are not derived from the SDK are under the MIT License.
 
+### Screenshots
+
+The screenshots in `docs/images/` show the sample programs of the SDK (`app/pex`, with their titles and
+icons) and a PFI image made from the SDK's `update/all.bin`.
+
 ## Redistribution terms of AQUAPLUS
 
 From the [P/ECE official site](https://aquaplus.jp/piece/intr.html), section

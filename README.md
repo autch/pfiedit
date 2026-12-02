@@ -9,6 +9,8 @@ It aims to be an open-source replacement for WinISD from the P/ECE SDK.
 It comes as `pfiedit-gui`, a window to move files between the PC and the P/ECE (an early version), and
 `pfiedit`, a command-line tool with the same functions.
 
+![pfiedit-gui: a PC folder on the left, the PFFS of a PFI image on the right](docs/images/main-window.png)
+
 ## Getting started
 
 ### USB setup
@@ -92,6 +94,8 @@ The emulator (`piece-emu-system`) writes flash changes back to the PFI file whil
 so do not edit a PFI image that is open in the emulator.
 
 ## Writing a PFI image to a device
+
+![The dialog to write a PFI image to a device](docs/images/write-dialog.png)
 
 `write-pfi` (and *Device → Write PFI Image to the P/ECE…* in the GUI) writes a PFI image to a real device,
 as WinPKu does. In the GUI, a dialog first reads the device and shows what would change, lets you choose

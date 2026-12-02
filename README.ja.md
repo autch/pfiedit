@@ -9,6 +9,8 @@ P/ECE SDK 付属の WinISD のオープンソースな代替を目指してい�
 PC と P/ECE の間でファイルをやり取りするウィンドウの `pfiedit-gui`（試作版）と、同じ機能を持つ
 コマンドライン版の `pfiedit` があります。
 
+![pfiedit-gui：左が PC のフォルダ、右が PFI イメージの PFFS](docs/images/main-window.png)
+
 ## はじめに
 
 ### USB の準備
@@ -94,6 +96,8 @@ OS の番号をそのまま使い、そのほかの OS では USB バスに 1 �
 エミュレータで開いている PFI イメージは編集しないでください。
 
 ## PFI イメージを実機へ書き込む
+
+![PFI イメージを実機へ書き込むダイアログ](docs/images/write-dialog.png)
 
 `write-pfi`（GUI では *Device → Write PFI Image to the P/ECE…*）は、WinPKu と同じく PFI イメージを実機へ書き込みます。
 GUI のダイアログは、まず実機を読んで何が変わるかを示し、書く範囲を選ばせ、作業の経過をすべてログに残します。
