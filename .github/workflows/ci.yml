@@ -112,6 +112,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          # The artifacts are the zips themselves (archive: false); keep them as zips.
+          skip-decompress: true
 
       - name: Create the release
         env:
