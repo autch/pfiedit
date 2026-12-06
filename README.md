@@ -17,7 +17,8 @@ It comes as `pfiedit-gui`, a window to move files between the PC and the P/ECE (
 
 - **Windows**: install the WinUSB driver for `PIECE PME-001` with [Zadig](https://zadig.akeo.ie/)
   (the same setup as [pieceif-libusb](https://github.com/autch/pieceif-libusb)).
-- **Linux**: copy `dist/linux/60-piece.rules` to `/etc/udev/rules.d/` (verified on Debian 13.8).
+- **Linux**: copy `60-piece.rules` to `/etc/udev/rules.d/` (verified on Debian 13.8). It is next to the
+  executables in the release zip, and in `dist/linux/` of the source tree.
   The rule (`uaccess`) gives access only to the user of the active local session: it does not work over
   remote sessions such as Xrdp or SSH. For those, use the commented-out `plugdev` line in the file instead
   and add the user to the `plugdev` group.

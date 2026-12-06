@@ -17,7 +17,8 @@ PC と P/ECE の間でファイルをやり取りするウィンドウの `pfied
 
 - **Windows**: [Zadig](https://zadig.akeo.ie/) で `PIECE PME-001` に WinUSB ドライバを入れます
   （[pieceif-libusb](https://github.com/autch/pieceif-libusb) と同じ手順です）。
-- **Linux**: `dist/linux/60-piece.rules` を `/etc/udev/rules.d/` にコピーします（Debian 13.8 で確認済み）。
+- **Linux**: `60-piece.rules`（リリースの zip では実行ファイルと同じフォルダ、ソースでは `dist/linux/`）を `/etc/udev/rules.d/` に
+  コピーします（Debian 13.8 で確認済み）。
   このルール（`uaccess`）が使えるようにするのは、いま使っているローカルのセッションのユーザだけです。Xrdp や SSH
   などのリモートのセッションでは効きません。その場合は、ファイル中でコメントにしてある `plugdev` の行を代わりに使い、
   ユーザを `plugdev` グループに入れてください。
