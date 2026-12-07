@@ -1398,9 +1398,16 @@ impl PfiEditor {
                     .child(
                         uniform_list(
                             "pc-list",
-                            self.pc_entries.len(),
+                            self.pc_entries.len() + usize::from(self.pc_dir.parent().is_some()),
                             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|ix| this.pc_row(ix, cx)).collect::<Vec<_>>()
+                                // The ".." row, when there is a parent folder, comes before the entries.
+                                let up = usize::from(this.pc_dir.parent().is_some());
+                                range
+                                    .map(|ix| match ix.checked_sub(up) {
+                                        Some(ix) => this.pc_row(ix, cx),
+                                        None => this.pc_parent_row(cx),
+                                    })
+                                    .collect::<Vec<_>>()
                             }),
                         )
                         .track_scroll(&self.pc_scroll)
@@ -1408,6 +1415,57 @@ impl PfiEditor {
                     )
                     .child(Scrollbar::vertical(&self.pc_scroll).mode(ScrollbarMode::Always)),
             )
+    }
+
+    /// The ".." row at the top of the PC pane: double-clicking it goes up to the parent folder. It is not an
+    /// entry, so it can be neither selected nor dragged.
+    fn pc_parent_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let focus = self.pc_focus.clone();
+        div()
+            .id("pc-parent-row")
+            .test_support()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl_2()
+            .pr_4()
+            .h(px(PC_ROW_HEIGHT))
+            .text_sm()
+            .hover(|s| s.bg(theme.list_hover))
+            .child(
+                div()
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(IconName::FolderUp).small()),
+            )
+            .child(div().flex_1().child(".."))
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() >= 2 {
+                    this.pc_parent_folder(cx);
+                } else {
+                    this.pc_selected.clear();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.activate(Pane::Pc, window, cx);
+                    this.pc_selected.clear();
+                    cx.notify();
+                }),
+            )
+            .context_menu(move |menu, _, _| {
+                menu.action_context(focus.clone())
+                    .menu("Parent Folder", Box::new(PcParentFolder))
+                    .menu("Refresh", Box::new(Refresh))
+            })
+            .into_any_element()
     }
 
     fn pc_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

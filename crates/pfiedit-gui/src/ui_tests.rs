@@ -518,3 +518,17 @@ async fn save_flash_asks_for_a_path_then_reads_the_device(cx: &mut TestAppContex
     let status = view.read_with(cx, |v, _| v.status_text());
     assert!(status.contains("connect a P/ECE first"), "{status}");
 }
+
+#[gpui_kit::test]
+async fn double_clicking_the_parent_row_goes_up(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("parentrow");
+    let (handle, view) = open(cx, &image, &pc);
+    assert_eq!(view.read_with(cx, |v, _| v.pc_entry_count()), 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("pc-parent-row", cx);
+    })
+    .unwrap();
+    // The fixture's root holds the PC folder and the image.
+    assert_eq!(view.read_with(cx, |v, _| v.pc_entry_count()), 2);
+}
