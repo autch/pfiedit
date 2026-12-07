@@ -31,6 +31,16 @@ pfiedit-gui [piece.pfi] [--dir DIR]   # the GUI, optionally with a PFI image and
 pfiedit --help                        # the command line
 ```
 
+On macOS, the executables in the release zip are not signed, so Gatekeeper blocks them when the zip
+was downloaded with a web browser. Either remove the quarantine attribute from the unzipped folder:
+
+```sh
+xattr -dr com.apple.quarantine pfiedit-<version>-macos-arm64
+```
+
+or, after macOS refuses to start a program, click "Open Anyway" in System Settings → Privacy & Security
+(once for each of `pfiedit` and `pfiedit-gui`). Programs you build yourself run without either step.
+
 To build the programs yourself, see [Building from source](#building-from-source).
 
 ## GUI (prototype)

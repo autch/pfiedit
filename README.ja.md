@@ -31,6 +31,16 @@ pfiedit-gui [piece.pfi] [--dir DIR]   # GUI。PFI イメージと PC のフォ�
 pfiedit --help                        # コマンドライン版
 ```
 
+macOS では、リリースの zip に入っている実行ファイルに署名がないため、Web ブラウザでダウンロードした zip から
+取り出したものは Gatekeeper に止められます。展開したフォルダから隔離属性を外すか、
+
+```sh
+xattr -dr com.apple.quarantine pfiedit-<version>-macos-arm64
+```
+
+起動を止められたあと、「システム設定 → プライバシーとセキュリティ」で「このまま開く」を押してください
+（`pfiedit` と `pfiedit-gui` のそれぞれで 1 回ずつ）。自分でビルドしたものは、どちらの手順も要りません。
+
 自分でビルドするには、[ソースからのビルド](#ソースからのビルド)を見てください。
 
 ## GUI（試作版）
