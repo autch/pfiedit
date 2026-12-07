@@ -18,7 +18,6 @@ use gpui_kit::*;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt as _};
-#[cfg(windows)]
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use piece_core::{MAX_DIR, Problem, sector_count};
 use piece_usb::DeviceEntry;
@@ -151,6 +150,11 @@ impl PfiEditor {
     #[cfg(feature = "screenshot")]
     pub fn pc_entry_count(&self) -> usize {
         self.pc_entries.len()
+    }
+
+    #[cfg(all(test, feature = "screenshot"))]
+    pub fn pc_dir(&self) -> PathBuf {
+        self.pc_dir.clone()
     }
 
     /// Open the capture dialog as the menu does, but also without a device (it then reports the error).
@@ -1278,16 +1282,17 @@ impl PfiEditor {
             )
     }
 
-    /// A button with the drives of Windows in its menu, to move the PC pane to another drive: going up stops
-    /// at the root of a drive.
-    fn drive_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A button whose menu has the home and special folders, and on Windows the drives, to move the PC pane
+    /// there. On Windows it is also the way to another drive: going up stops at the root of a drive.
+    fn places_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let current = self.pc_dir.clone();
+        // On Windows the button shows the drive the pane is on, e.g. "C:". A UNC path has a prefix too long
+        // for a button.
         #[cfg(windows)]
-        {
-            let this = cx.entity().downgrade();
-            let current = self.pc_dir.clone();
-            // The drive the pane is on, e.g. "C:", so that the button reads as a choice of drive. A UNC path has
-            // a prefix too long for a button.
-            let drive = match current.components().next() {
+        let (icon, label) = (
+            IconName::HardDrive,
+            match current.components().next() {
                 Some(std::path::Component::Prefix(p))
                     if matches!(
                         p.kind(),
@@ -1299,39 +1304,50 @@ impl PfiEditor {
                         .trim_start_matches(r"\\?\")
                         .to_string()
                 }
-                _ => "Drive".to_string(),
-            };
-            Button::new("pc-drive")
-                .icon(Icon::new(IconName::HardDrive))
-                .label(drive)
-                .dropdown_caret(true)
-                .xsmall()
-                .tooltip("Change drive")
-                .dropdown_menu(move |mut menu, _, _| {
-                    // Listed when the menu opens, so that a drive plugged in since is there.
-                    for root in backend::drive_roots() {
-                        let this = this.clone();
-                        let checked = current.starts_with(&root);
-                        let label = root.display().to_string();
-                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                            move |_, _, cx| {
-                                let root = root.clone();
-                                let _ = this.update(cx, |this, cx| {
-                                    this.set_pc_dir(root);
-                                    cx.notify();
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                })
-                .into_any_element()
-        }
+                _ => "Places".to_string(),
+            },
+        );
         #[cfg(not(windows))]
-        {
-            let _ = cx;
-            div().into_any_element()
-        }
+        let (icon, label) = (IconName::FolderOpen, "Places".to_string());
+        // An item that opens `dir` in the pane.
+        let item = move |label: String, dir: PathBuf, checked: bool| {
+            let this = this.clone();
+            PopupMenuItem::new(label)
+                .checked(checked)
+                .on_click(move |_, _, cx| {
+                    let dir = dir.clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.set_pc_dir(dir);
+                        cx.notify();
+                    });
+                })
+        };
+        Button::new("pc-places")
+            .icon(Icon::new(icon))
+            .label(label)
+            .dropdown_caret(true)
+            .xsmall()
+            .tooltip(if cfg!(windows) {
+                "Go to a folder or drive"
+            } else {
+                "Go to a folder"
+            })
+            .dropdown_menu(move |mut menu, _, _| {
+                // Listed when the menu opens, so that a drive plugged in since is there.
+                for (label, dir) in backend::special_folders() {
+                    let checked = current == dir;
+                    menu = menu.item(item(label.to_string(), dir, checked));
+                }
+                #[cfg(windows)]
+                {
+                    menu = menu.separator();
+                    for root in backend::drive_roots() {
+                        let checked = current.starts_with(&root);
+                        menu = menu.item(item(root.display().to_string(), root, checked));
+                    }
+                }
+                menu
+            })
     }
 
     fn pc_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1371,7 +1387,7 @@ impl PfiEditor {
                                 }
                             })),
                     )
-                    .when(cfg!(windows), |d| d.child(self.drive_button(cx)))
+                    .child(self.places_button(cx))
                     .child(
                         div()
                             .text_sm()

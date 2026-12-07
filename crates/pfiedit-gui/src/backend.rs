@@ -802,6 +802,31 @@ pub struct PcEntry {
     pub icon_bmp: Option<Arc<Vec<u8>>>,
 }
 
+/// The home folder and the special folders under it (Desktop, Downloads and so on) that exist, for the
+/// PC pane to move to. Each comes with its label in the menu; the path it leads to is the real one, which
+/// differs from the label where the system translates the name (on Linux `~/ダウンロード`, say).
+pub fn special_folders() -> Vec<(&'static str, PathBuf)> {
+    let home = dirs::home_dir();
+    let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
+    for (label, dir) in [
+        ("Home", home.clone()),
+        ("Desktop", dirs::desktop_dir()),
+        ("Documents", dirs::document_dir()),
+        ("Downloads", dirs::download_dir()),
+        ("Pictures", dirs::picture_dir()),
+    ] {
+        let Some(dir) = dir.filter(|d| d.is_dir()) else {
+            continue;
+        };
+        // XDG marks a folder it does not use with the home itself: leave such a folder out.
+        if (label != "Home" && home.as_ref() == Some(&dir)) || out.iter().any(|(_, d)| *d == dir) {
+            continue;
+        }
+        out.push((label, dir));
+    }
+    out
+}
+
 /// The roots of the drives Windows has (`C:\` and so on), for the PC pane to move to another drive: a drive
 /// root has no parent to go up to.
 #[cfg(windows)]

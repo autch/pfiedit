@@ -22,6 +22,8 @@ piece-usb.workspace = true
 anyhow.workspace = true
 gpui-kit.workspace = true
 png.workspace = true
+# The home and special folders (Downloads and so on) for the PC pane.
+dirs = "6.0.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

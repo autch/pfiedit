@@ -532,3 +532,23 @@ async fn double_clicking_the_parent_row_goes_up(cx: &mut TestAppContext) {
     // The fixture's root holds the PC folder and the image.
     assert_eq!(view.read_with(cx, |v, _| v.pc_entry_count()), 2);
 }
+
+#[gpui_kit::test]
+async fn the_places_menu_opens_the_home_folder(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("places");
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("pc-places", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some(), "the menu is open");
+        // The first item is Home.
+        window.click(0usize, cx);
+    })
+    .unwrap();
+    assert_eq!(Some(view.read_with(cx, |v, _| v.pc_dir())), dirs::home_dir());
+}
