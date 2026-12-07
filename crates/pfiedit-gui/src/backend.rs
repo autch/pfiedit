@@ -802,6 +802,18 @@ pub struct PcEntry {
     pub icon_bmp: Option<Arc<Vec<u8>>>,
 }
 
+/// The roots of the drives Windows has (`C:\` and so on), for the PC pane to move to another drive: a drive
+/// root has no parent to go up to.
+#[cfg(windows)]
+pub fn drive_roots() -> Vec<PathBuf> {
+    // SAFETY: GetLogicalDrives takes no arguments and only returns a bit mask.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| PathBuf::from(format!("{}:\\", char::from(b'A' + i))))
+        .collect()
+}
+
 /// List a PC directory: directories first, then files, each sorted by name. Hidden entries are skipped.
 pub fn list_dir(dir: &Path) -> Result<Vec<PcEntry>> {
     let mut out = Vec::new();

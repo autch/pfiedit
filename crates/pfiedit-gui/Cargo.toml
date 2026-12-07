@@ -22,3 +22,6 @@ piece-usb.workspace = true
 anyhow.workspace = true
 gpui-kit.workspace = true
 png.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

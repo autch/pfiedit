@@ -18,6 +18,8 @@ use gpui_kit::*;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt as _};
+#[cfg(windows)]
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use piece_core::{MAX_DIR, Problem, sector_count};
 use piece_usb::DeviceEntry;
 
@@ -1276,6 +1278,44 @@ impl PfiEditor {
             )
     }
 
+    /// A button with the drives of Windows in its menu, to move the PC pane to another drive: going up stops
+    /// at the root of a drive.
+    fn drive_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(windows)]
+        {
+            let this = cx.entity().downgrade();
+            let current = self.pc_dir.clone();
+            Button::new("pc-drive")
+                .icon(Icon::new(IconName::HardDrive))
+                .xsmall()
+                .tooltip("Drive")
+                .dropdown_menu(move |mut menu, _, _| {
+                    // Listed when the menu opens, so that a drive plugged in since is there.
+                    for root in backend::drive_roots() {
+                        let this = this.clone();
+                        let checked = current.starts_with(&root);
+                        let label = root.display().to_string();
+                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                            move |_, _, cx| {
+                                let root = root.clone();
+                                let _ = this.update(cx, |this, cx| {
+                                    this.set_pc_dir(root);
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cx;
+            div().into_any_element()
+        }
+    }
+
     fn pc_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let parent = self.pc_dir.parent().map(Path::to_path_buf);
@@ -1313,6 +1353,7 @@ impl PfiEditor {
                                 }
                             })),
                     )
+                    .when(cfg!(windows), |d| d.child(self.drive_button(cx)))
                     .child(
                         div()
                             .text_sm()

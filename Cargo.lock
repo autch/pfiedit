@@ -5373,6 +5373,7 @@ dependencies = [
  "piece-core",
  "piece-usb",
  "png",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
