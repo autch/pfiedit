@@ -1285,10 +1285,28 @@ impl PfiEditor {
         {
             let this = cx.entity().downgrade();
             let current = self.pc_dir.clone();
+            // The drive the pane is on, e.g. "C:", so that the button reads as a choice of drive. A UNC path has
+            // a prefix too long for a button.
+            let drive = match current.components().next() {
+                Some(std::path::Component::Prefix(p))
+                    if matches!(
+                        p.kind(),
+                        std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                    ) =>
+                {
+                    p.as_os_str()
+                        .to_string_lossy()
+                        .trim_start_matches(r"\\?\")
+                        .to_string()
+                }
+                _ => "Drive".to_string(),
+            };
             Button::new("pc-drive")
                 .icon(Icon::new(IconName::HardDrive))
+                .label(drive)
+                .dropdown_caret(true)
                 .xsmall()
-                .tooltip("Drive")
+                .tooltip("Change drive")
                 .dropdown_menu(move |mut menu, _, _| {
                     // Listed when the menu opens, so that a drive plugged in since is there.
                     for root in backend::drive_roots() {
