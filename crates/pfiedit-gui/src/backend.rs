@@ -827,16 +827,68 @@ pub fn special_folders() -> Vec<(&'static str, PathBuf)> {
     out
 }
 
-/// The roots of the drives Windows has (`C:\` and so on), for the PC pane to move to another drive: a drive
-/// root has no parent to go up to.
-#[cfg(windows)]
-pub fn drive_roots() -> Vec<PathBuf> {
-    // SAFETY: GetLogicalDrives takes no arguments and only returns a bit mask.
-    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-    (0..26u8)
-        .filter(|i| mask & (1 << i) != 0)
-        .map(|i| PathBuf::from(format!("{}:\\", char::from(b'A' + i))))
-        .collect()
+/// The drives and the mounted volumes, removable media among them, for the PC pane to move to, each with its
+/// label in the menu. Read again each time, so that what is plugged in since is there.
+///
+/// - Windows: the roots of the drives (`C:\\` and so on). This is also the way to another drive: a drive
+///   root has no parent to go up to.
+/// - macOS: the volumes under `/Volumes`, but the startup disk, which is `/` itself.
+/// - Linux and the other Unixes: the media that udisks mounts for the user, under `/run/media/$USER` or
+///   `/media/$USER`.
+pub fn volumes() -> Vec<(String, PathBuf)> {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLogicalDrives takes no arguments and only returns a bit mask.
+        let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+        (0..26u8)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| {
+                let root = format!("{}:\\", char::from(b'A' + i));
+                (root.clone(), PathBuf::from(root))
+            })
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let root = std::fs::canonicalize("/").ok();
+        let mut out = folders_in(Path::new("/Volumes"));
+        out.retain(|(_, p)| std::fs::canonicalize(p).ok() != root);
+        out
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let user = std::env::var_os("USER")
+            .or_else(|| std::env::var_os("LOGNAME"))
+            .or_else(|| dirs::home_dir().and_then(|h| h.file_name().map(Into::into)));
+        let Some(user) = user else {
+            return Vec::new();
+        };
+        let mut out = folders_in(&Path::new("/run/media").join(&user));
+        out.extend(folders_in(&Path::new("/media").join(&user)));
+        out
+    }
+}
+
+/// The folders in `dir`, by name, with their names as labels. Nothing when `dir` cannot be read.
+#[cfg(unix)]
+fn folders_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .map(|p| {
+            (
+                p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                p,
+            )
+        })
+        .collect();
+    out.sort_by_key(|(label, _)| label.to_lowercase());
+    out
 }
 
 /// List a PC directory: directories first, then files, each sorted by name. Hidden entries are skipped.

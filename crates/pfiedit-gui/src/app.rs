@@ -1282,8 +1282,8 @@ impl PfiEditor {
             )
     }
 
-    /// A button whose menu has the home and special folders, and on Windows the drives, to move the PC pane
-    /// there. On Windows it is also the way to another drive: going up stops at the root of a drive.
+    /// A button whose menu has the home and special folders, then the drives or mounted volumes, to move the
+    /// PC pane there. On Windows it is also the way to another drive: going up stops at the root of a drive.
     fn places_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let current = self.pc_dir.clone();
@@ -1330,7 +1330,7 @@ impl PfiEditor {
             .tooltip(if cfg!(windows) {
                 "Go to a folder or drive"
             } else {
-                "Go to a folder"
+                "Go to a folder or volume"
             })
             .dropdown_menu(move |mut menu, _, _| {
                 // Listed when the menu opens, so that a drive plugged in since is there.
@@ -1338,13 +1338,13 @@ impl PfiEditor {
                     let checked = current == dir;
                     menu = menu.item(item(label.to_string(), dir, checked));
                 }
-                #[cfg(windows)]
-                {
+                let volumes = backend::volumes();
+                if !volumes.is_empty() {
                     menu = menu.separator();
-                    for root in backend::drive_roots() {
-                        let checked = current.starts_with(&root);
-                        menu = menu.item(item(root.display().to_string(), root, checked));
-                    }
+                }
+                for (label, root) in volumes {
+                    let checked = current.starts_with(&root);
+                    menu = menu.item(item(label, root, checked));
                 }
                 menu
             })
