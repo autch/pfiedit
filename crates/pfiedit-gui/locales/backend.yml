@@ -134,13 +134,13 @@ log.ku_running:
   ja: "ku が動いています: %{start}-%{end} を書き直します（%{sectors} セクタ、イメージ %{bytes} バイト）"
 log.press_a:
   en: Press A on the P/ECE (or wait 10 seconds). Do not unplug the USB cable or reset the P/ECE while it writes.
-  ja: P/ECE の A ボタンを押してください（10 秒待っても構いません）。書き込み中は USB 接続を抜いたり P/ECE をリセットしたりしないでください。
+  ja: P/ECE の A ボタンを押してください（または 10 秒待つ）。書き込み中は USB 接続を抜いたり P/ECE をリセットしたりしないでください。
 log.restarts:
   en: The P/ECE restarts when the kernel has been written.
   ja: カーネルを書き込むと、P/ECE は再起動します。
 log.wait_a:
   en: "ku is running: press A on the P/ECE (or wait 10 s) — %{secs} s"
-  ja: "ku が動いています: P/ECE の A ボタンを押してください（10 秒待っても構いません） — %{secs} 秒"
+  ja: "ku が動いています: P/ECE の A ボタンを押してください（または 10 秒待つ） — %{secs} 秒"
 log.wait_ku:
   en: Waiting for ku to write the flash and restart the P/ECE… %{secs} s
   ja: ku がフラッシュを書き込んで P/ECE を再起動するのを待っています… %{secs} 秒

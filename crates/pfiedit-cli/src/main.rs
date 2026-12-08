@@ -13,11 +13,26 @@ use piece_core::{
 };
 use piece_usb::Piece;
 
+/// `pfiedit --version`: the version, then the copyright and the licenses.
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\nCopyright (c) 2026 Autch\n",
+    "\n",
+    "pfiedit is under the MIT License (see LICENSE), except for the parts derived from the P/ECE\n",
+    "SDK (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.), which are redistributed\n",
+    "under the terms of AQUAPLUS; LICENSE-PIECE-SDK.md lists those files and quotes the terms.\n",
+    "\n",
+    "AQUAPLUS Co., Ltd. is not responsible for any problem this software causes to your P/ECE or PC.\n",
+    "Do not contact AQUAPLUS about this software.",
+);
+
 #[derive(Parser)]
 #[command(
     name = "pfiedit",
     version,
-    about = "Manage the P/ECE flash file system (PFFS) on a real device or in a PFI image"
+    long_version = LONG_VERSION,
+    about = "Manage the P/ECE flash file system (PFFS) on a real device or in a PFI image",
+    after_help = "Copyright (c) 2026 Autch. MIT License, with parts derived from the P/ECE SDK; see `pfiedit --version`."
 )]
 struct Cli {
     /// PFI image to operate on. Without this option, the P/ECE connected via USB is used

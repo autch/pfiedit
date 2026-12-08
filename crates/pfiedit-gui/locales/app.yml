@@ -304,8 +304,8 @@ about.what:
   en: "An editor for the flash of the P/ECE: PFI images and devices connected via USB."
   ja: P/ECE のフラッシュの編集ツールです。PFI イメージと、USB でつないだ実機を扱えます。
 about.license:
-  en: pfiedit is under the MIT License. Parts of it are derived from the P/ECE SDK (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.) and are redistributed under the terms of AQUAPLUS; see LICENSE-PIECE-SDK.md for the files they are based on.
-  ja: pfiedit は MIT ライセンスです。一部は P/ECE SDK（Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.）に由来し、アクアプラスの条件のもとで再配布しています。もとになったファイルは LICENSE-PIECE-SDK.md を見てください。
+  en: pfiedit is under the MIT License; see LICENSE for the full text. Parts of it are derived from the P/ECE SDK (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.) and are redistributed under the terms of AQUAPLUS; see LICENSE-PIECE-SDK.md for the files they are based on.
+  ja: pfiedit は MIT ライセンスです。条文は LICENSE を見てください。一部は P/ECE SDK（Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.）に由来し、アクアプラスの条件のもとで再配布しています。もとになったファイルは LICENSE-PIECE-SDK.md を見てください。
 
 write_folder.title:
   en: Write %{files} to the P/ECE?

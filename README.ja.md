@@ -9,7 +9,7 @@ P/ECE SDK 付属の WinISD のオープンソースな代替を目指してい�
 PC と P/ECE の間でファイルをやり取りするウィンドウの `pfiedit-gui`（試作版）と、同じ機能を持つ
 コマンドライン版の `pfiedit` があります。
 
-![pfiedit-gui：左が PC のフォルダ、右が PFI イメージの PFFS](docs/images/main-window.png)
+![pfiedit-gui：左が PC のフォルダ、右が PFI イメージの PFFS](docs/images/main-window.ja.png)
 
 ## はじめに
 
@@ -114,7 +114,7 @@ OS の番号をそのまま使い、そのほかの OS では USB バスに 1 �
 
 ## PFI イメージを実機へ書き込む
 
-![PFI イメージを実機へ書き込むダイアログ](docs/images/write-dialog.png)
+![PFI イメージを実機へ書き込むダイアログ](docs/images/write-dialog.ja.png)
 
 `write-pfi`（GUI では *Device → Write PFI Image to the P/ECE…*）は、WinPKu と同じく PFI イメージを実機へ書き込みます。
 GUI のダイアログは、まず実機を読んで何が変わるかを示し、書く範囲を選ばせ、作業の経過をすべてログに残します。
@@ -243,7 +243,7 @@ cargo test -p pfiedit-gui --features screenshot
 ```
 
 `PFIEDIT_SCREENSHOT_DIALOG` を付けると、スクリーンショットの前にダイアログを開きます。値は `write`（見本の計画つき）、
-`info`、`rename`、`check`、`capture`（見本の画面つき）、`busy`（実機にアクセス中の PFFS ペイン）、
+`info`、`about`、`rename`、`check`、`capture`（見本の画面つき）、`busy`（実機にアクセス中の PFFS ペイン）、
 または右クリックのメニューの `pc-menu`、`pffs-menu` です。`switch-ja` は、英語で描いたウィンドウをメニューから日本語に
 切り替えます。スクリーンショットは英語で撮ります。`PFIEDIT_LANG=ja` を付けると日本語で撮ります。
 
@@ -272,7 +272,9 @@ cargo test
 
 ## ライセンス
 
-pfiedit は、P/ECE SDK 由来の部分を除いて [MIT License](LICENSE) です。
+pfiedit: Copyright (c) 2026 Autch
+
+pfiedit は P/ECE SDK 由来の部分を除いて [MIT License](LICENSE) です。
 
 一部のファイルには、P/ECE SDK のソース（`sysdev/pcekn/file.c`、`tools/isd/pieceif.c`、
 `tools/isd/isdsub.c`、`include/piece.h`。Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.）を

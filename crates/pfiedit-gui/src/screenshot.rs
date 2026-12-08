@@ -44,6 +44,7 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
             match which.as_str() {
                 "write" => view.update(cx, |v, cx| v.open_sample_write_dialog(window, cx)),
                 "info" => window.dispatch_action(Box::new(crate::menus::ShowInfo), cx),
+                "about" => window.dispatch_action(Box::new(crate::menus::About), cx),
                 "check" => window.dispatch_action(Box::new(crate::menus::CheckPffs), cx),
                 "rename" => {
                     window.click(("pffs-row", 0usize), cx);
@@ -60,7 +61,7 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
                 "switch-ja" => window.dispatch_action(Box::new(crate::menus::LanguageJapanese), cx),
                 other => {
                     eprintln!(
-                        "unknown dialog {other:?} (write, info, rename, check, capture, busy, pc-menu, pffs-menu, \
+                        "unknown dialog {other:?} (write, info, about, rename, check, capture, busy, pc-menu, pffs-menu, \
                          places-menu, switch-ja)"
                     )
                 }

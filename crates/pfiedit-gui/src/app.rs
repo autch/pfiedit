@@ -670,6 +670,9 @@ impl PfiEditor {
             dialog
                 .title(format!("pfiedit {}", env!("CARGO_PKG_VERSION")))
                 .w(px(560.))
+                .when(cfg!(feature = "screenshot"), |d| {
+                    d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
+                })
                 .child(
                     div()
                         .flex()
@@ -677,6 +680,7 @@ impl PfiEditor {
                         .gap_3()
                         .text_sm()
                         .child(t!("about.what").to_string())
+                        .child("Copyright (c) 2026 Autch")
                         .child(t!("about.license").to_string())
                         .child(
                             div()

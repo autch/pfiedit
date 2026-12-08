@@ -247,7 +247,7 @@ PFIEDIT_SCREENSHOT_DIALOG=write cargo run -p pfiedit-gui --features screenshot -
 cargo test -p pfiedit-gui --features screenshot
 ```
 
-`PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
+`PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`, `about`,
 `rename`, `check`, `capture` (with a made-up screen) or `busy` (the PFFS pane while the device is busy), or
 the menu of a right click: `pc-menu` or `pffs-menu`; `switch-ja` draws the window in English and then switches
 it to Japanese from the menu. Screenshots are in English; `PFIEDIT_LANG=ja` takes them in Japanese.
@@ -278,7 +278,10 @@ Additional checks against real PFI images and the C tools are enabled with envir
 
 ## License
 
-pfiedit is under the [MIT License](LICENSE), except for the parts derived from the P/ECE SDK.
+pfiedit: Copyright (c) 2026 Autch
+
+pfiedit is under the [MIT License](LICENSE), except for the parts derived from
+the P/ECE SDK.
 
 Some files contain code derived from the P/ECE SDK (`sysdev/pcekn/file.c`, `tools/isd/pieceif.c`,
 `tools/isd/isdsub.c` and `include/piece.h`, Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.).
