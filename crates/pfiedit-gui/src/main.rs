@@ -49,6 +49,35 @@ fn parse_args() -> Args {
     args
 }
 
+/// The size of a new window.
+pub const WINDOW_SIZE: Size<Pixels> = size(px(960.), px(600.));
+
+/// Options for a window on the screen. The first window is centred on the primary display; a window opened
+/// from another one is moved a little to the lower right of it, as gpui does, so that it does not hide it.
+pub fn screen_window_options(from: Option<&Window>, cx: &App) -> WindowOptions {
+    const CASCADE: Pixels = px(25.);
+    let bounds = match from {
+        None => Bounds::centered(None, WINDOW_SIZE, cx),
+        Some(window) => {
+            let shifted = Bounds::new(window.bounds().origin + point(CASCADE, CASCADE), WINDOW_SIZE);
+            match window.display(cx).map(|d| d.visible_bounds()) {
+                // Off the display: start again from its top left corner.
+                Some(visible) if shifted.right() > visible.right() || shifted.bottom() > visible.bottom() => {
+                    Bounds::new(visible.origin, WINDOW_SIZE)
+                }
+                _ => shifted,
+            }
+        }
+    };
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        focus: true,
+        show: true,
+        ..Default::default()
+    }
+}
+
+/// Options for a window of a fixed size, for tests and screenshots.
 pub fn window_options(size: Size<Pixels>, show: bool) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -88,11 +117,9 @@ fn main() {
             i18n::init(cx);
             menus::install(cx);
             let start = args.start.clone();
-            gpui_kit::open_window(
-                window_options(size(px(960.), px(600.)), true),
-                cx,
-                move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
-            )
+            gpui_kit::open_window(screen_window_options(None, cx), cx, move |window, cx| {
+                cx.new(|cx| PfiEditor::new(start, window, cx))
+            })
             .expect("failed to open the window");
             cx.activate(true);
         });

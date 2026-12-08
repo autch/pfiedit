@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Modifiers, TestAppContext, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Modifiers, TestAppContext};
 use piece_core::{FlashSize, Pffs, PfiImage};
 
 use crate::app::{PfiEditor, StartOptions};
@@ -44,7 +44,7 @@ fn open(cx: &mut TestAppContext, image: &Path, pc: &Path) -> (AnyWindowHandle, E
     cx.update(crate::menus::install);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(
-            crate::window_options(size(px(960.), px(600.)), false),
+            crate::window_options(crate::WINDOW_SIZE, false),
             cx,
             move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
         )
@@ -460,7 +460,7 @@ async fn a_new_image_is_created_from_all_bin_and_opened(cx: &mut TestAppContext)
     cx.update(crate::menus::install);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(
-            crate::window_options(size(px(960.), px(600.)), false),
+            crate::window_options(crate::WINDOW_SIZE, false),
             cx,
             move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
         )

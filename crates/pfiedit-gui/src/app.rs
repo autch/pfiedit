@@ -695,16 +695,17 @@ impl PfiEditor {
     }
 
     /// Another window, e.g. for a second P/ECE.
-    fn new_window(&mut self, cx: &mut Context<Self>) {
+    fn new_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         let start = StartOptions {
             image: None,
             dir: Some(self.pc_dir.clone()),
             ku: self.ku.clone(),
         };
-        let bounds = size(px(960.), px(600.));
-        if let Err(e) = gpui_kit::open_window(crate::window_options(bounds, true), cx, move |window, cx| {
-            cx.new(|cx| PfiEditor::new(start, window, cx))
-        }) {
+        if let Err(e) = gpui_kit::open_window(
+            crate::screen_window_options(Some(window), cx),
+            cx,
+            move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
+        ) {
             self.status = t!("status.error", error = format!("{e:#}")).into();
             cx.notify();
         }
@@ -1330,7 +1331,7 @@ impl PfiEditor {
                     .icon(Icon::new(IconName::Plus))
                     .small()
                     .tooltip(t!("toolbar.new_window"))
-                    .on_click(cx.listener(|this, _, _, cx| this.new_window(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_window(window, cx))),
             )
             .child(
                 Button::new("refresh")
@@ -2004,7 +2005,7 @@ impl Render for PfiEditor {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenImage, _, cx| this.open_image(cx)))
             .on_action(cx.listener(|this, _: &CloseSource, _, cx| this.close(cx)))
-            .on_action(cx.listener(|this, _: &NewWindow, _, cx| this.new_window(cx)))
+            .on_action(cx.listener(|this, _: &NewWindow, window, cx| this.new_window(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(cx.listener(|this, _: &Connect, window, cx| this.connect(window, cx)))
             .on_action(

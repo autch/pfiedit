@@ -28,7 +28,7 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
     let (handle, view) = cx
         .update(|cx| {
             gpui_kit::open_window(
-                crate::window_options(size(px(960.), px(600.)), false),
+                crate::window_options(crate::WINDOW_SIZE, false),
                 cx,
                 move |window, cx| cx.new(|cx| PfiEditor::new(start, window, cx)),
             )
