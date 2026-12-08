@@ -1105,13 +1105,22 @@ impl PfiEditor {
     }
 
     /// Defragment the PFFS of a PFI image. A device is refused with what to do instead.
-    fn defrag_pffs(&mut self, cx: &mut Context<Self>) {
+    fn defrag_pffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit(cx) {
             return;
         }
         if self.snapshot.as_ref().is_some_and(|s| s.is_device) {
-            self.status = backend::DEFRAG_ON_DEVICE.into();
-            cx.notify();
+            let answer = window.prompt(
+                PromptLevel::Info,
+                backend::DEFRAG_ON_DEVICE,
+                Some(backend::DEFRAG_ON_DEVICE_DETAIL),
+                &["OK"],
+                cx,
+            );
+            cx.spawn(async move |_, _| {
+                let _ = answer.await;
+            })
+            .detach();
             return;
         }
         self.run("Defragmenting the PFFS", cx, |slot| {
@@ -1982,7 +1991,7 @@ impl Render for PfiEditor {
             .on_action(cx.listener(|this, _: &DeleteFiles, window, cx| this.delete_selected(window, cx)))
             .on_action(cx.listener(|this, _: &ShowInfo, window, cx| this.show_info(window, cx)))
             .on_action(cx.listener(|this, _: &CheckPffs, window, cx| this.check_pffs(window, cx)))
-            .on_action(cx.listener(|this, _: &DefragPffs, _, cx| this.defrag_pffs(cx)))
+            .on_action(cx.listener(|this, _: &DefragPffs, window, cx| this.defrag_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &FormatPffs, window, cx| this.format_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
             .on_action(cx.listener(|this, _: &NewImage, window, cx| this.new_image(window, cx)))

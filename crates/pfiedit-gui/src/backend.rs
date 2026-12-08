@@ -645,7 +645,7 @@ pub fn check(src: &mut Source) -> Result<Vec<piece_core::Problem>> {
 /// Defragment the PFFS of a PFI image. A device is refused: see [`piece_core::defragment`].
 pub fn defrag(src: &mut Source) -> Result<Report> {
     let Source::Image { pfi, .. } = src else {
-        bail!("{DEFRAG_ON_DEVICE}");
+        bail!("{DEFRAG_ON_DEVICE}. {DEFRAG_ON_DEVICE_DETAIL}");
     };
     let r = piece_core::defragment(pfi)?;
     src.save()?;
@@ -664,9 +664,11 @@ pub fn defrag(src: &mut Source) -> Result<Report> {
 }
 
 /// Why a device is not defragmented, and what to do instead.
-pub const DEFRAG_ON_DEVICE: &str = "Only a PFI image can be defragmented, to spare the flash of the P/ECE. Save the \
-     flash as a PFI image, defragment the image and write its PFFS back with Write PFI Image to the P/ECE: only the \
-     sectors that differ are written.";
+pub const DEFRAG_ON_DEVICE: &str = "Only a PFI image can be defragmented";
+pub const DEFRAG_ON_DEVICE_DETAIL: &str = "Defragmenting may rewrite most of the PFFS, which wears the flash of the \
+     P/ECE, and an interruption would damage the PFFS.\n\nTo defragment the files on the P/ECE, save its flash with \
+     Device > Save Flash as PFI Image…, open the image and choose PFFS > Defragment, then write it back with \
+     Device > Write PFI Image to the P/ECE…, choosing only the PFFS. Only the sectors that differ are written.";
 
 /// Format the PFFS: every file is lost.
 pub fn format(src: &mut Source) -> Result<Report> {
