@@ -1116,7 +1116,7 @@ impl PfiEditor {
             )
         } else {
             format!(
-                "{} on {} will be lost. This cannot be undone.",
+                "{} on {} WILL BE LOST. THIS CANNOT BE UNDONE.",
                 plural(s.files.len(), "file"),
                 s.description
             )

@@ -225,25 +225,27 @@ impl WriteImageDialog {
 
     fn confirm_and_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let forced = self.forced();
-        let mut what = Vec::new();
+        let mut detail = String::from("pfiedit will write to the P/ECE:\n");
         if self.system {
-            what.push(if forced.system {
-                "the whole system area (kernel and fonts), although it is the same"
+            detail.push_str(if forced.system {
+                "\n• The whole system area (kernel and fonts), although it is the same"
             } else {
-                "the system area (kernel and fonts)"
+                "\n• The system area (kernel and fonts)"
             });
         }
         if self.pffs {
-            what.push(if forced.pffs {
-                "the PFFS, erasing and writing every sector although it is the same"
+            detail.push_str(if forced.pffs {
+                "\n• The PFFS, erasing and writing every sector although it is the same: \
+                 EVERY FILE ON THE P/ECE IS REPLACED"
             } else {
-                "the PFFS (every file on the P/ECE is replaced)"
+                "\n• The PFFS: EVERY FILE ON THE P/ECE IS REPLACED"
             });
         }
+        detail.push_str("\n\nDo not disconnect or reset the P/ECE until pfiedit reports that it is done.");
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Write {} now?", what.join(" and ")),
-            Some("Do not disconnect or reset the P/ECE until pfiedit reports that it is done."),
+            "Write the PFI image to the P/ECE?",
+            Some(&detail),
             &["Write", "Cancel"],
             cx,
         );

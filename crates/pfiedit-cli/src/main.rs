@@ -76,7 +76,7 @@ enum Command {
     Mv { old: String, new: String },
     /// Check the consistency of the PFFS
     Check,
-    /// Format the PFFS (all files are lost)
+    /// Format the PFFS (ALL FILES ARE LOST)
     Format {
         /// Required to confirm
         #[arg(long)]
@@ -99,7 +99,7 @@ enum Command {
     WritePfi {
         #[arg(value_name = "IMAGE")]
         pfi: PathBuf,
-        /// Also write the PFFS: every file on the device is replaced by the files of the image
+        /// Also write the PFFS: EVERY FILE ON THE DEVICE IS REPLACED by the files of the image
         #[arg(long)]
         pffs: bool,
         /// Write only the PFFS, not the system area
@@ -273,7 +273,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Format { yes } => {
             if !yes {
-                bail!("all files will be lost; pass --yes to proceed");
+                bail!("ALL FILES WILL BE LOST; pass --yes to proceed");
             }
             let p = Pffs::format(target.flash())?;
             println!("PFFS formatted ({} sectors free)", p.free_sectors());
@@ -575,7 +575,7 @@ fn write_pfi(
     if parts.pffs {
         let files = Pffs::open(PfiImage::from_bytes(&pfi.to_bytes())?).map(|p| p.files().len());
         println!(
-            "  PFFS 0x{:06x}-0x{:06x}: every file on the device is replaced{}",
+            "  PFFS 0x{:06x}-0x{:06x}: EVERY FILE ON THE DEVICE IS REPLACED{}",
             si.pffs_top,
             si.pffs_end - 1,
             match files {
@@ -587,7 +587,8 @@ fn write_pfi(
     if force {
         println!("  --force: every sector of these parts is erased and written, even where it is the same");
     }
-    if !yes && !confirm("Write to the device?")? {
+    println!("Do not disconnect or reset the device until pfiedit reports that it is done.");
+    if !yes && !confirm("Write the PFI image to the device?")? {
         bail!("cancelled");
     }
 
