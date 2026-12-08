@@ -15,6 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Wind
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use piece_usb::ImageParts;
+use rust_i18n::t;
 
 use crate::app::PfiEditor;
 use crate::backend::{self, ImagePlan, Shared, WriteProgress};
@@ -66,7 +67,7 @@ impl WriteImageDialog {
             force_pffs: false,
             working: false,
             log: Vec::new(),
-            status: "Choose a PFI image to write.".into(),
+            status: t!("write.choose").into(),
             fraction: None,
             feed: Arc::new(Mutex::new(Feed::default())),
             log_scroll: ScrollHandle::new(),
@@ -74,7 +75,7 @@ impl WriteImageDialog {
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Write PFI Image to the P/ECE")
+                .title(t!("write.title"))
                 .w(px(760.))
                 .close_button(false)
                 .overlay_closable(false)
@@ -95,8 +96,15 @@ impl WriteImageDialog {
     pub fn open_sample(editor: &Entity<PfiEditor>, window: &mut Window, cx: &mut App) {
         let view = WriteImageDialog::open(editor, Arc::new(Mutex::new(None)), None, window, cx);
         let plan = ImagePlan {
-            image_info: "BIOS v1.29 (2005.05.07), 512 KiB flash, 10 files".into(),
-            device_info: "USB 2-1.1, BIOS v1.20".into(),
+            image_info: t!(
+                "plan.image_info",
+                bios = "1.29",
+                date = "2005.05.07",
+                kib = 512,
+                files = crate::app::count(10, crate::app::Unit::File)
+            )
+            .into(),
+            device_info: t!("plan.device_info", location = "2-1.1", bios = "1.20").into(),
             system: Ok(Some(0xc0_2000..0xc2_8000)),
             pffs: Ok((0, 88)),
         };
@@ -104,22 +112,28 @@ impl WriteImageDialog {
             view.update(cx, |d, cx| {
                 d.image = Some(PathBuf::from("/home/user/piece/piece.pfi"));
                 for l in [
-                    "Image: /home/user/piece/piece.pfi",
-                    "  image:  BIOS v1.29 (2005.05.07), 512 KiB flash, 10 files",
-                    "  device: USB 2-1.1, BIOS v1.20",
-                    "  system area: 0xc02000-0xc27fff differs (38 sectors, rewritten by ku)",
-                    "  PFFS: same as the device (88 sectors), nothing to write",
-                    "Writing started",
-                    "Comparing the system area with the device",
-                    "ku is running: it rewrites 0xc02000-0xc27fff (38 sectors, 103504 byte image)",
-                    "Press A on the P/ECE (or wait 10 seconds). Do not disconnect or reset it while it writes.",
-                    "The P/ECE restarts when the kernel has been written.",
+                    t!("write.log_image", path = "/home/user/piece/piece.pfi"),
+                    t!("write.log_plan_image", info = plan.image_info),
+                    t!("write.log_plan_device", info = plan.device_info),
+                    t!("write.log_plan_system", text = system_text(&plan.system)),
+                    t!("write.log_plan_pffs", text = pffs_text(&plan.pffs)),
+                    t!("write.started"),
+                    t!("log.system_compare"),
+                    t!(
+                        "log.ku_running",
+                        start = "0xc02000",
+                        end = "0xc27fff",
+                        sectors = 38,
+                        bytes = 103504
+                    ),
+                    t!("log.press_a"),
+                    t!("log.restarts"),
                 ] {
                     d.log(l);
                 }
                 d.plan = Some(Ok(plan));
                 d.working = true;
-                d.status = "ku is running: press A on the P/ECE (or wait 10 s) — 4 s".into();
+                d.status = t!("log.wait_a", secs = 4).into();
                 d.fraction = Some(0.05);
                 cx.notify();
             });
@@ -136,7 +150,7 @@ impl WriteImageDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose the PFI image to write".into()),
+            prompt: Some(t!("write.prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -156,9 +170,9 @@ impl WriteImageDialog {
         self.image = Some(image.clone());
         self.plan = None;
         self.working = true;
-        self.status = "Reading the P/ECE to compare it with the image…".into();
+        self.status = t!("write.reading").into();
         self.fraction = None;
-        self.log(format!("Image: {}", image.display()));
+        self.log(t!("write.log_image", path = image.display()));
         cx.notify();
         let shared = self.shared.clone();
         let task = cx.background_executor().spawn(async move {
@@ -172,19 +186,19 @@ impl WriteImageDialog {
                 this.release_editor(None, cx);
                 match &plan {
                     Ok(p) => {
-                        this.log(format!("  image:  {}", p.image_info));
-                        this.log(format!("  device: {}", p.device_info));
-                        this.log(format!("  system area: {}", system_text(&p.system)));
-                        this.log(format!("  PFFS: {}", pffs_text(&p.pffs)));
+                        this.log(t!("write.log_plan_image", info = p.image_info));
+                        this.log(t!("write.log_plan_device", info = p.device_info));
+                        this.log(t!("write.log_plan_system", text = system_text(&p.system)));
+                        this.log(t!("write.log_plan_pffs", text = pffs_text(&p.pffs)));
                         this.system = matches!(p.system, Ok(Some(_)));
                         this.pffs = false;
                         this.force_system = false;
                         this.force_pffs = false;
-                        this.status = "Choose what to write, then press Write.".into();
+                        this.status = t!("write.choose_parts").into();
                     }
                     Err(e) => {
-                        this.log(format!("Error: {e}"));
-                        this.status = "The image cannot be written.".into();
+                        this.log(t!("status.error", error = e));
+                        this.status = t!("write.cannot").into();
                     }
                 }
                 this.plan = Some(plan);
@@ -225,28 +239,30 @@ impl WriteImageDialog {
 
     fn confirm_and_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let forced = self.forced();
-        let mut detail = String::from("pfiedit will write to the P/ECE:\n");
+        let mut detail = format!("{}\n", t!("write.confirm_intro"));
         if self.system {
-            detail.push_str(if forced.system {
-                "\n• The whole system area (kernel and fonts), although it is the same"
+            detail.push_str("\n• ");
+            detail.push_str(&if forced.system {
+                t!("write.confirm_system_forced")
             } else {
-                "\n• The system area (kernel and fonts)"
+                t!("write.confirm_system")
             });
         }
         if self.pffs {
-            detail.push_str(if forced.pffs {
-                "\n• The PFFS, erasing and writing every sector although it is the same: \
-                 EVERY FILE ON THE P/ECE IS REPLACED"
+            detail.push_str("\n• ");
+            detail.push_str(&if forced.pffs {
+                t!("write.confirm_pffs_forced")
             } else {
-                "\n• The PFFS: EVERY FILE ON THE P/ECE IS REPLACED"
+                t!("write.confirm_pffs")
             });
         }
-        detail.push_str("\n\nDo not disconnect or reset the P/ECE until pfiedit reports that it is done.");
+        detail.push_str("\n\n");
+        detail.push_str(&t!("write.confirm_note"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Write the PFI image to the P/ECE?",
+            &t!("write.confirm_title"),
             Some(&detail),
-            &["Write", "Cancel"],
+            &[&*t!("button.write"), &*t!("button.cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -266,8 +282,8 @@ impl WriteImageDialog {
         let parts = self.parts();
         let forced = self.forced();
         self.working = true;
-        self.log("Writing started");
-        self.status = "Writing…".into();
+        self.log(t!("write.started"));
+        self.status = t!("write.writing").into();
         cx.notify();
 
         let feed = self.feed.clone();
@@ -294,14 +310,14 @@ impl WriteImageDialog {
                 this.fraction = None;
                 match result {
                     Ok(report) => {
-                        this.log(format!("Done: {}", report.message));
-                        this.status = "Done. The dialog can be closed.".into();
+                        this.log(t!("write.log_done", message = report.message));
+                        this.status = t!("write.done").into();
                         this.release_editor(Some(Ok(report)), cx);
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        this.log(format!("Error: {msg}"));
-                        this.status = "Writing failed; see the log.".into();
+                        this.log(t!("status.error", error = msg));
+                        this.status = t!("write.failed").into();
                         this.release_editor(Some(Err(msg)), cx);
                     }
                 }
@@ -354,7 +370,7 @@ impl WriteImageDialog {
             .update(cx, |e, cx| e.begin_external(cx))
             .unwrap_or(false);
         if !ok {
-            self.log("Another operation is running; try again when it has finished.");
+            self.log(t!("capture.busy"));
             cx.notify();
         }
         ok
@@ -367,22 +383,23 @@ impl WriteImageDialog {
 
 fn system_text(s: &Result<Option<std::ops::Range<u32>>, String>) -> String {
     match s {
-        Ok(None) => "same as the device, nothing to write".into(),
-        Ok(Some(r)) => format!(
-            "0x{:06x}-0x{:06x} differs ({} sectors, rewritten by ku)",
-            r.start,
-            r.end - 1,
-            (r.end - r.start) as usize / piece_core::SECTOR_SIZE
-        ),
-        Err(e) => format!("cannot be written: {e}"),
+        Ok(None) => t!("write.system_same").into(),
+        Ok(Some(r)) => t!(
+            "write.system_differs",
+            start = format!("0x{:06x}", r.start),
+            end = format!("0x{:06x}", r.end - 1),
+            sectors = (r.end - r.start) as usize / piece_core::SECTOR_SIZE
+        )
+        .into(),
+        Err(e) => t!("write.part_cannot", error = e).into(),
     }
 }
 
 fn pffs_text(s: &Result<(usize, usize), String>) -> String {
     match s {
-        Ok((0, total)) => format!("same as the device ({total} sectors), nothing to write"),
-        Ok((differ, total)) => format!("{differ} of {total} sectors differ; every file is replaced"),
-        Err(e) => format!("cannot be written: {e}"),
+        Ok((0, total)) => t!("write.pffs_same", total = total).into(),
+        Ok((differ, total)) => t!("write.pffs_differs", differ = differ, total = total).into(),
+        Err(e) => t!("write.part_cannot", error = e).into(),
     }
 }
 
@@ -391,7 +408,7 @@ impl Render for WriteImageDialog {
         let theme = cx.theme();
         let plan = self.plan.as_ref().and_then(|p| p.as_ref().ok());
         let working = self.working;
-        let row = |label: &'static str, value: String| {
+        let row = |label: String, value: String| {
             div()
                 .flex()
                 .gap_2()
@@ -408,7 +425,7 @@ impl Render for WriteImageDialog {
             .image
             .as_ref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "(none)".into());
+            .unwrap_or_else(|| t!("write.none").into());
         let system_ok = plan.is_some_and(|p| p.system.is_ok());
         let pffs_ok = plan.is_some_and(|p| p.pffs.is_ok());
         // "Same as the device" is the only case where writing anyway is offered; a layout mismatch is final.
@@ -426,7 +443,7 @@ impl Render for WriteImageDialog {
                     .flex_col()
                     .gap_1()
                     .child(row(
-                        "Device",
+                        t!("write.device").into(),
                         plan.map(|p| p.device_info.clone()).unwrap_or_default(),
                     ))
                     .child(
@@ -439,18 +456,21 @@ impl Render for WriteImageDialog {
                                     .w(px(80.))
                                     .flex_none()
                                     .text_color(theme.muted_foreground)
-                                    .child("Image"),
+                                    .child(t!("write.image").to_string()),
                             )
                             .child(div().flex_1().truncate().child(image_text))
                             .child(
                                 Button::new("choose-image")
-                                    .label("Choose…")
+                                    .label(t!("write.choose_button"))
                                     .small()
                                     .disabled(working)
                                     .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx))),
                             ),
                     )
-                    .child(row("", plan.map(|p| p.image_info.clone()).unwrap_or_default())),
+                    .child(row(
+                        String::new(),
+                        plan.map(|p| p.image_info.clone()).unwrap_or_default(),
+                    )),
             )
             .child(
                 div()
@@ -459,10 +479,13 @@ impl Render for WriteImageDialog {
                     .gap_2()
                     .child(
                         Checkbox::new("part-system")
-                            .label(format!(
-                                "System area (kernel and fonts): {}",
-                                plan.map(|p| system_text(&p.system)).unwrap_or_default()
-                            ))
+                            .label(
+                                t!(
+                                    "write.part_system",
+                                    text = plan.map(|p| system_text(&p.system)).unwrap_or_default()
+                                )
+                                .to_string(),
+                            )
                             .checked(self.system)
                             .disabled(working || !system_ok)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -477,7 +500,7 @@ impl Render for WriteImageDialog {
                         d.child(
                             div().pl_6().child(
                                 Checkbox::new("force-system")
-                                    .label("Write anyway: send the whole system area to ku")
+                                    .label(t!("write.force_system").to_string())
                                     .checked(self.force_system)
                                     .disabled(working)
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -492,10 +515,13 @@ impl Render for WriteImageDialog {
                     })
                     .child(
                         Checkbox::new("part-pffs")
-                            .label(format!(
-                                "PFFS (files): {}",
-                                plan.map(|p| pffs_text(&p.pffs)).unwrap_or_default()
-                            ))
+                            .label(
+                                t!(
+                                    "write.part_pffs",
+                                    text = plan.map(|p| pffs_text(&p.pffs)).unwrap_or_default()
+                                )
+                                .to_string(),
+                            )
                             .checked(self.pffs)
                             .disabled(working || !pffs_ok)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -510,7 +536,7 @@ impl Render for WriteImageDialog {
                         d.child(
                             div().pl_6().child(
                                 Checkbox::new("force-pffs")
-                                    .label("Write anyway: erase and write every sector of the PFFS")
+                                    .label(t!("write.force_pffs").to_string())
                                     .checked(self.force_pffs)
                                     .disabled(working)
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -523,11 +549,12 @@ impl Render for WriteImageDialog {
                             ),
                         )
                     })
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "The PFFS is written first. The system area is written by ku: press A on the P/ECE \
-                         when it asks; the P/ECE restarts when the kernel has been written and pfiedit reads \
-                         it back to confirm. The emergency kernel in the first two sectors is never written.",
-                    )),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("write.note").to_string()),
+                    ),
             )
             .child(
                 div()
@@ -565,13 +592,13 @@ impl Render for WriteImageDialog {
                     .gap_2()
                     .child(
                         Button::new("write-close")
-                            .label("Close")
+                            .label(t!("toolbar.close"))
                             .disabled(working)
                             .on_click(cx.listener(|_, _, window, cx| window.close_dialog(cx))),
                     )
                     .child(
                         Button::new("write-start")
-                            .label("Write")
+                            .label(t!("button.write"))
                             .danger()
                             .disabled(!self.can_write())
                             .on_click(cx.listener(|this, _, window, cx| this.confirm_and_write(window, cx))),

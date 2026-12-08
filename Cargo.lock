@@ -5374,6 +5374,8 @@ dependencies = [
  "piece-core",
  "piece-usb",
  "png",
+ "rust-i18n",
+ "sys-locale",
  "windows-sys 0.61.2",
 ]
 

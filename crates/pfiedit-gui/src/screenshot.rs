@@ -18,6 +18,12 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
+    // English, as in the README, unless PFIEDIT_LANG=ja asks for the Japanese texts.
+    let choice = match std::env::var("PFIEDIT_LANG").as_deref() {
+        Ok("ja") => crate::i18n::Choice::Japanese,
+        _ => crate::i18n::Choice::English,
+    };
+    cx.update(|cx| crate::i18n::apply(choice, cx));
     cx.update(crate::menus::install);
     let (handle, view) = cx
         .update(|cx| {
@@ -30,7 +36,8 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
         .context("cannot open an offscreen window")?;
     // PFIEDIT_SCREENSHOT_DIALOG opens a dialog: `write` (with a made-up plan), `info`, `rename` (of the first
     // file), `check` or `capture` (a made-up screen); `busy` (the PFFS pane while the device is busy); or the menu of a right click: `pc-menu` (on the last PC entry) or `pffs-menu`; or
-    // `places-menu`, the menu of the PC pane's folders and drives.
+    // `places-menu`, the menu of the PC pane's folders and drives; or `switch-ja`, the window drawn in English
+    // and then switched to Japanese from the menu (the language must change at once, menus included).
     if let Ok(which) = std::env::var("PFIEDIT_SCREENSHOT_DIALOG") {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -50,9 +57,11 @@ pub fn capture(start: StartOptions, out: &Path) -> Result<()> {
                 "places-menu" => window.click("pc-places", cx),
                 "capture" => view.update(cx, |v, cx| v.open_sample_capture_dialog(window, cx)),
                 "busy" => view.update(cx, |v, cx| v.show_sample_busy(cx)),
+                "switch-ja" => window.dispatch_action(Box::new(crate::menus::LanguageJapanese), cx),
                 other => {
                     eprintln!(
-                        "unknown dialog {other:?} (write, info, rename, check, capture, busy, pc-menu, pffs-menu, places-menu)"
+                        "unknown dialog {other:?} (write, info, rename, check, capture, busy, pc-menu, pffs-menu, \
+                         places-menu, switch-ja)"
                     )
                 }
             }

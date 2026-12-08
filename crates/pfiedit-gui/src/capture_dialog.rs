@@ -7,6 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::app::PfiEditor;
 use crate::backend::{self, Shared};
@@ -58,7 +59,7 @@ impl CaptureDialog {
             d.levels = Some(levels);
             d.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
             d.count = 1;
-            d.status = "Captured.".into();
+            d.status = t!("capture.captured").into();
             cx.notify();
         });
     }
@@ -83,7 +84,7 @@ impl CaptureDialog {
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Capture Screen")
+                .title(t!("capture.title"))
                 .w(px((piece_usb::LCD_WIDTH * VIEW_SCALE) as f32 + 64.))
                 .when(cfg!(feature = "screenshot"), |d| {
                     d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
@@ -102,12 +103,12 @@ impl CaptureDialog {
             .update(cx, |e, cx| e.begin_external(cx))
             .unwrap_or(false);
         if !claimed {
-            self.status = "Another operation is running; try again when it has finished.".into();
+            self.status = t!("capture.busy").into();
             cx.notify();
             return;
         }
         self.working = true;
-        self.status = "Capturing…".into();
+        self.status = t!("capture.capturing").into();
         cx.notify();
         let shared = self.shared.clone();
         let task = cx.background_executor().spawn(async move {
@@ -128,9 +129,9 @@ impl CaptureDialog {
                         this.levels = Some(levels);
                         this.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
                         this.count += 1;
-                        this.status = "Captured.".into();
+                        this.status = t!("capture.captured").into();
                     }
-                    Err(e) => this.status = format!("Error: {e:#}").into(),
+                    Err(e) => this.status = t!("status.error", error = format!("{e:#}")).into(),
                 }
                 cx.notify();
             })
@@ -156,12 +157,12 @@ impl CaptureDialog {
             };
             let result = backend::lcd_png(&levels, 1).and_then(|png| {
                 std::fs::write(&path, png)
-                    .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", t!("err.cannot_write", path = path.display())))
             });
             this.update(cx, |this, cx| {
                 this.status = match result {
-                    Ok(()) => format!("Saved {}", path.display()).into(),
-                    Err(e) => format!("Error: {e:#}").into(),
+                    Ok(()) => t!("capture.saved", path = path.display()).into(),
+                    Err(e) => t!("status.error", error = format!("{e:#}")).into(),
                 };
                 cx.notify();
             })
@@ -212,20 +213,20 @@ impl Render for CaptureDialog {
                     )
                     .child(
                         Button::new("capture-again")
-                            .label("Capture Again")
+                            .label(t!("capture.again"))
                             .disabled(self.working)
                             .on_click(cx.listener(|this, _, _, cx| this.capture(cx))),
                     )
                     .child(
                         Button::new("capture-save")
-                            .label("Save PNG…")
+                            .label(t!("capture.save"))
                             .primary()
                             .disabled(self.working || self.levels.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
                     .child(
                         Button::new("capture-close")
-                            .label("Close")
+                            .label(t!("toolbar.close"))
                             .disabled(self.working)
                             .on_click(cx.listener(|_, _, window, cx| window.close_dialog(cx))),
                     ),

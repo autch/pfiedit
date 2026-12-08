@@ -39,6 +39,8 @@ fn open(cx: &mut TestAppContext, image: &Path, pc: &Path) -> (AnyWindowHandle, E
         ku: None,
     };
     cx.update(gpui_kit::init);
+    // The tests look at the English texts.
+    cx.update(|cx| crate::i18n::apply(crate::i18n::Choice::English, cx));
     cx.update(crate::menus::install);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(
@@ -453,6 +455,8 @@ async fn a_new_image_is_created_from_all_bin_and_opened(cx: &mut TestAppContext)
         ku: None,
     };
     cx.update(gpui_kit::init);
+    // The tests look at the English texts.
+    cx.update(|cx| crate::i18n::apply(crate::i18n::Choice::English, cx));
     cx.update(crate::menus::install);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(

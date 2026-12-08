@@ -13,6 +13,9 @@ use piece_core::pex::{ICON_SIZE, PexInfo};
 use piece_core::program::Program;
 use piece_core::{Flash, Pffs, PfiImage, SECTOR_SIZE, SystemInfo, WearStats, suggest_name, validate_name};
 use piece_usb::{DeviceEntry, ImageParts, Piece};
+use rust_i18n::t;
+
+use crate::app::{Unit, count};
 
 /// What is open.
 pub enum Source {
@@ -78,7 +81,7 @@ pub type Shared = Arc<Mutex<Option<Source>>>;
 
 impl Source {
     pub fn open_image(path: &Path) -> Result<Self> {
-        let pfi = PfiImage::load(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let pfi = PfiImage::load(path).with_context(|| t!("err.cannot_open", path = path.display()))?;
         Ok(Source::Image {
             path: path.to_path_buf(),
             pfi,
@@ -93,20 +96,6 @@ impl Source {
         match self {
             Source::Image { pfi, .. } => pfi,
             Source::Device(d) => d.piece_mut(),
-        }
-    }
-
-    /// Short description for the window title and the pane header.
-    pub fn describe(&self) -> String {
-        match self {
-            Source::Image { path, .. } => path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string()),
-            Source::Device(d) if d.piece().is_emergency_kernel() => {
-                format!("P/ECE at USB {} (emergency kernel)", d.piece().location())
-            }
-            Source::Device(d) => format!("P/ECE at USB {}", d.piece().location()),
         }
     }
 
@@ -128,7 +117,7 @@ impl Source {
             && pfi.is_modified()
         {
             pfi.save(&*path)
-                .with_context(|| format!("cannot save {}", path.display()))?;
+                .with_context(|| t!("err.cannot_save", path = path.display()))?;
         }
         Ok(())
     }
@@ -148,7 +137,6 @@ pub struct FileRow {
 /// Everything the UI shows about the open source.
 #[derive(Clone)]
 pub struct Snapshot {
-    pub description: String,
     pub is_device: bool,
     /// USB location of an open device.
     pub location: Option<String>,
@@ -163,9 +151,25 @@ pub struct Snapshot {
     pub pffs_error: Option<String>,
 }
 
+impl Snapshot {
+    /// Short description for the window title and the pane header, in the current language.
+    pub fn description(&self) -> String {
+        match (&self.path, &self.location) {
+            (Some(path), _) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            (None, Some(location)) if self.sysinfo.is_emergency_kernel() => {
+                t!("snapshot.device_emergency", location = location).into()
+            }
+            (None, Some(location)) => t!("snapshot.device", location = location).into(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
 /// Read the listing, including .pex titles and icons.
 pub fn snapshot(src: &mut Source) -> Snapshot {
-    let description = src.describe();
     let is_device = src.is_device();
     let location = src.location();
     let path = match src {
@@ -174,7 +178,6 @@ pub fn snapshot(src: &mut Source) -> Snapshot {
     };
     let sysinfo = *src.flash().sysinfo();
     let mut snap = Snapshot {
-        description,
         is_device,
         location,
         path,
@@ -186,8 +189,7 @@ pub fn snapshot(src: &mut Source) -> Snapshot {
         pffs_error: None,
     };
     if sysinfo.is_emergency_kernel() {
-        snap.pffs_error =
-            Some("The device is running the emergency kernel; the PFFS is not available.".into());
+        snap.pffs_error = Some(t!("snapshot.emergency").into());
         return snap;
     }
     let mut pffs = match Pffs::open(src.flash()) {
@@ -249,10 +251,13 @@ pub struct Report {
 }
 
 fn wear_suffix(w: &WearStats) -> String {
-    format!(
-        " — sectors: {} erased, {} programmed, {} unchanged",
-        w.erased, w.programmed_only, w.unchanged
+    t!(
+        "report.wear",
+        erased = w.erased,
+        programmed = w.programmed_only,
+        unchanged = w.unchanged
     )
+    .into()
 }
 
 impl Report {
@@ -317,16 +322,15 @@ pub fn write_files(src: &mut Source, pc: &PcFiles) -> Result<Report> {
         let name = if validate_name(&host).is_ok() {
             host.clone()
         } else {
-            let fixed =
-                suggest_name(&host).with_context(|| format!("{host}: cannot make a valid PFFS name"))?;
+            let fixed = suggest_name(&host).with_context(|| t!("err.no_valid_name", host = host))?;
             renamed.push(format!("{host} → {fixed}"));
             fixed
         };
-        let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let data = std::fs::read(path).with_context(|| t!("err.cannot_read", path = path.display()))?;
         jobs.push((name, data));
     }
     if jobs.is_empty() {
-        bail!("no files to write");
+        bail!("{}", t!("err.no_files"));
     }
     let wear = {
         let mut pffs = Pffs::open(src.flash())?;
@@ -341,13 +345,15 @@ pub fn write_files(src: &mut Source, pc: &PcFiles) -> Result<Report> {
         pffs.wear_stats()
     };
     src.save()?;
-    let mut message = format!("Wrote {} file(s)", jobs.len());
+    let files = count(jobs.len(), Unit::File);
     let from: Vec<&str> = pc.folders.iter().chain(&pc.sets).map(String::as_str).collect();
-    if !from.is_empty() {
-        message.push_str(&format!(" from {}", from.join(", ")));
-    }
+    let mut message: String = if from.is_empty() {
+        t!("report.wrote", files = files).into()
+    } else {
+        t!("report.wrote_from", files = files, from = from.join(", ")).into()
+    };
     if !renamed.is_empty() {
-        message.push_str(&format!(" (renamed: {})", renamed.join(", ")));
+        message.push_str(&t!("report.renamed", list = renamed.join(", ")));
     }
     Ok(Report { message, wear })
 }
@@ -367,33 +373,38 @@ pub struct ImagePlan {
 
 /// Read the image and the device and work out what writing would change. Nothing is written.
 pub fn plan_image_write(slot: &mut Option<Source>, image: &Path) -> Result<ImagePlan> {
-    let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
+    let pfi = PfiImage::load(image).with_context(|| t!("err.cannot_open", path = image.display()))?;
     let Some(Source::Device(dev)) = slot.as_mut() else {
-        bail!("connect a P/ECE first");
+        bail!("{}", t!("err.connect_first"));
     };
     let si = *pfi.sysinfo();
-    let files = Pffs::open(PfiImage::from_bytes(&pfi.to_bytes())?)
-        .map(|p| format!("{} files", p.files().len()))
-        .unwrap_or_else(|_| "no valid PFFS".into());
-    let image_info = format!(
-        "BIOS v{} ({:04}.{:02}.{:02}), {} KiB flash, {files}",
-        SystemInfo::version_string(si.bios_ver),
-        si.bios_date_ymd().0,
-        si.bios_date_ymd().1,
-        si.bios_date_ymd().2,
-        si.flash_size() / 1024
-    );
+    let files: String = Pffs::open(PfiImage::from_bytes(&pfi.to_bytes())?)
+        .map(|p| count(p.files().len(), Unit::File))
+        .unwrap_or_else(|_| t!("plan.no_pffs").into());
+    let (y, m, d) = si.bios_date_ymd();
+    let image_info = t!(
+        "plan.image_info",
+        bios = SystemInfo::version_string(si.bios_ver),
+        date = format!("{y:04}.{m:02}.{d:02}"),
+        kib = si.flash_size() / 1024,
+        files = files
+    )
+    .into();
     let piece = dev.piece_mut();
-    let device_info = format!(
-        "USB {}, BIOS v{}{}",
-        piece.location(),
-        SystemInfo::version_string(piece.bios_version()),
-        if piece.is_emergency_kernel() {
-            " (emergency kernel)"
-        } else {
-            ""
-        }
-    );
+    let device_info = if piece.is_emergency_kernel() {
+        t!(
+            "plan.device_info_emergency",
+            location = piece.location(),
+            bios = SystemInfo::version_string(piece.bios_version())
+        )
+    } else {
+        t!(
+            "plan.device_info",
+            location = piece.location(),
+            bios = SystemInfo::version_string(piece.bios_version())
+        )
+    }
+    .into();
     let check =
         |piece: &Piece, parts| piece_usb::check_image_write(piece, &pfi, parts).map_err(|e| e.to_string());
     let system = check(
@@ -461,71 +472,71 @@ pub fn write_image(
     mut progress: impl FnMut(WriteProgress),
 ) -> Result<Report> {
     use WriteProgress::{Log, Status};
-    let pfi = PfiImage::load(image).with_context(|| format!("cannot open {}", image.display()))?;
+    let pfi = PfiImage::load(image).with_context(|| t!("err.cannot_open", path = image.display()))?;
     let ku = match (parts.system, ku) {
         (false, _) => None,
         (true, None) => Some(piece_usb::bundled_ku()),
         (true, Some(p)) => {
-            let data = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
-            Some(Program::parse(&data).with_context(|| format!("cannot load {}", p.display()))?)
+            let data = std::fs::read(p).with_context(|| t!("err.cannot_read", path = p.display()))?;
+            Some(Program::parse(&data).with_context(|| t!("err.cannot_load", path = p.display()))?)
         }
     };
     let Some(Source::Device(dev)) = slot.as_mut() else {
-        bail!("connect a P/ECE first");
+        bail!("{}", t!("err.connect_first"));
     };
     piece_usb::check_image_write(dev.piece(), &pfi, parts)?;
 
-    let mut done = Vec::new();
+    let mut done: Vec<String> = Vec::new();
     let mut wear = WearStats::default();
     if parts.pffs {
         progress(Log(if force.pffs {
-            "Writing the PFFS with the kernel's flash commands: every sector is erased and written (forced)"
-                .into()
+            t!("log.pffs_forced").into()
         } else {
-            "Writing the PFFS with the kernel's flash commands".into()
+            t!("log.pffs").into()
         }));
         wear = dev.piece_mut().write_pffs_area(
             piece_usb::image_pffs_area(&pfi),
             force.pffs,
             |done, total| {
                 progress(Status(
-                    format!("Writing the PFFS… {} / {} KiB", done / 1024, total / 1024),
+                    t!("log.pffs_progress", done = done / 1024, total = total / 1024).into(),
                     Some(done as f32 / total as f32),
                 ))
             },
         )?;
-        progress(Log(format!(
-            "PFFS written: sectors {} erased, {} programmed without erase, {} unchanged",
-            wear.erased, wear.programmed_only, wear.unchanged
-        )));
-        done.push("PFFS");
+        progress(Log(t!(
+            "log.pffs_done",
+            erased = wear.erased,
+            programmed = wear.programmed_only,
+            unchanged = wear.unchanged
+        )
+        .into()));
+        done.push(t!("report.part_pffs").into());
     }
     if let Some(ku) = ku {
         let system = piece_usb::image_system_area(&pfi);
         progress(Log(if force.system {
-            "Sending the whole system area to ku (forced)".into()
+            t!("log.system_forced").into()
         } else {
-            "Comparing the system area with the device".into()
+            t!("log.system_compare").into()
         }));
         match dev.piece_mut().start_system_update(system, &ku, force.system)? {
             None => {
-                progress(Log("System area: same as the image, nothing written".into()));
-                done.push("system area (unchanged)");
+                progress(Log(t!("log.system_same").into()));
+                done.push(t!("report.part_system_same").into());
             }
             Some(u) => {
-                progress(Log(format!(
-                    "ku is running: it rewrites 0x{:06x}-0x{:06x} ({} sectors, {} byte image)",
-                    u.addr.start,
-                    u.addr.end - 1,
-                    (u.addr.end - u.addr.start) as usize / SECTOR_SIZE,
-                    u.image_len
-                )));
-                progress(Log(
-                    "Press A on the P/ECE (or wait 10 seconds). Do not disconnect or reset it while it writes."
-                        .into(),
-                ));
+                progress(Log(t!(
+                    "log.ku_running",
+                    start = format!("0x{:06x}", u.addr.start),
+                    end = format!("0x{:06x}", u.addr.end - 1),
+                    sectors = (u.addr.end - u.addr.start) as usize / SECTOR_SIZE,
+                    bytes = u.image_len
+                )
+                .into()));
+                progress(Log(t!("log.press_a").into()));
                 if u.resets {
-                    progress(Log("The P/ECE restarts when the kernel has been written.".into()));
+                    progress(Log(t!("log.restarts").into()));
                 }
                 let off = (u.addr.start - piece_core::update::SYSTEM_TOP) as usize;
                 let expected = &system[off..off + (u.addr.end - u.addr.start) as usize];
@@ -539,9 +550,9 @@ pub fn write_image(
                     piece_usb::finish_system_update(piece, &u, expected, UPDATE_TIMEOUT, |e| match e {
                         piece_usb::UpdateEvent::Waiting { secs } => progress(Status(
                             if secs <= 10 {
-                                format!("ku is running: press A on the P/ECE (or wait 10 s) — {secs} s")
+                                t!("log.wait_a", secs = secs).into()
                             } else {
-                                format!("Waiting for ku to write the flash and restart the P/ECE… {secs} s")
+                                t!("log.wait_ku", secs = secs).into()
                             },
                             Some(secs as f32 / secs_total as f32),
                         )),
@@ -549,21 +560,23 @@ pub fn write_image(
                     });
                 OPEN_DEVICES.lock().unwrap().remove(&location);
                 let piece = result?;
-                progress(Log(format!(
-                    "System area written and verified (BIOS v{})",
-                    SystemInfo::version_string(piece.bios_version())
-                )));
+                progress(Log(t!(
+                    "log.system_done",
+                    bios = SystemInfo::version_string(piece.bios_version())
+                )
+                .into()));
                 *slot = Some(Source::Device(OpenDevice::new(piece)));
-                done.push("system area");
+                done.push(t!("report.part_system").into());
             }
         }
     }
     Ok(Report {
-        message: format!(
-            "Wrote {} of {}",
-            done.join(" and "),
-            image.file_name().unwrap_or_default().to_string_lossy()
-        ),
+        message: t!(
+            "report.wrote_image",
+            parts = done.join(&t!("report.and")),
+            image = image.file_name().unwrap_or_default().to_string_lossy()
+        )
+        .into(),
         wear,
     })
 }
@@ -577,10 +590,15 @@ pub fn extract(src: &mut Source, names: &[String], dir: &Path) -> Result<Report>
     for name in names {
         let data = pffs.read_file(name)?;
         let dest = dir.join(name);
-        std::fs::write(&dest, data).with_context(|| format!("cannot write {}", dest.display()))?;
+        std::fs::write(&dest, data).with_context(|| t!("err.cannot_write", path = dest.display()))?;
     }
     Ok(Report {
-        message: format!("Copied {} file(s) to {}", names.len(), dir.display()),
+        message: t!(
+            "report.copied",
+            files = count(names.len(), Unit::File),
+            dir = dir.display()
+        )
+        .into(),
         wear: WearStats::default(),
     })
 }
@@ -599,7 +617,7 @@ pub fn delete(src: &mut Source, names: &[String]) -> Result<Report> {
     };
     src.save()?;
     Ok(Report {
-        message: format!("Deleted {} file(s)", names.len()),
+        message: t!("report.deleted", files = count(names.len(), Unit::File)).into(),
         wear,
     })
 }
@@ -607,8 +625,8 @@ pub fn delete(src: &mut Source, names: &[String]) -> Result<Report> {
 /// Write one PC file under the given PFFS name, replacing a file with that name. A file set is written as
 /// it is, not expanded.
 pub fn write_file_as(src: &mut Source, path: &Path, name: &str) -> Result<Report> {
-    validate_name(name).with_context(|| format!("{name}: not a valid PFFS name"))?;
-    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    validate_name(name).with_context(|| t!("err.bad_name", name = name))?;
+    let data = std::fs::read(path).with_context(|| t!("err.cannot_read", path = path.display()))?;
     let wear = {
         let mut pffs = Pffs::open(src.flash())?;
         pffs.check_fit([(name, data.len())])?;
@@ -618,7 +636,7 @@ pub fn write_file_as(src: &mut Source, path: &Path, name: &str) -> Result<Report
     src.save()?;
     let host = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Report {
-        message: format!("Wrote {host} as {name}"),
+        message: t!("report.wrote_as", host = host, name = name).into(),
         wear,
     })
 }
@@ -632,7 +650,7 @@ pub fn rename(src: &mut Source, old: &str, new: &str) -> Result<Report> {
     };
     src.save()?;
     Ok(Report {
-        message: format!("Renamed {old} to {new}"),
+        message: t!("report.renamed_file", old = old, new = new).into(),
         wear,
     })
 }
@@ -645,17 +663,20 @@ pub fn check(src: &mut Source) -> Result<Vec<piece_core::Problem>> {
 /// Defragment the PFFS of a PFI image. A device is refused: see [`piece_core::defragment`].
 pub fn defrag(src: &mut Source) -> Result<Report> {
     let Source::Image { pfi, .. } = src else {
-        bail!("{DEFRAG_ON_DEVICE}. {DEFRAG_ON_DEVICE_DETAIL}");
+        bail!("{}", t!("defrag.device_title"));
     };
     let r = piece_core::defragment(pfi)?;
     src.save()?;
     let message = if r.files_moved == 0 {
-        format!("Already defragmented ({} sectors free)", r.free_sectors)
+        t!("report.defrag_nothing", free = r.free_sectors).into()
     } else {
-        format!(
-            "Defragmented: {} files moved, {} of them were not in consecutive sectors ({} sectors free)",
-            r.files_moved, r.files_fragmented, r.free_sectors
+        t!(
+            "report.defrag",
+            moved = r.files_moved,
+            fragmented = r.files_fragmented,
+            free = r.free_sectors
         )
+        .into()
     };
     Ok(Report {
         message,
@@ -663,17 +684,10 @@ pub fn defrag(src: &mut Source) -> Result<Report> {
     })
 }
 
-/// Why a device is not defragmented, and what to do instead.
-pub const DEFRAG_ON_DEVICE: &str = "Only a PFI image can be defragmented";
-pub const DEFRAG_ON_DEVICE_DETAIL: &str = "Defragmenting may rewrite most of the PFFS, which wears the flash of the \
-     P/ECE, and an interruption would damage the PFFS.\n\nTo defragment the files on the P/ECE, save its flash with \
-     Device > Save Flash as PFI Image…, open the image and choose PFFS > Defragment, then write it back with \
-     Device > Write PFI Image to the P/ECE…, choosing only the PFFS. Only the sectors that differ are written.";
-
 /// Format the PFFS: every file is lost.
 pub fn format(src: &mut Source) -> Result<Report> {
     if src.flash().sysinfo().is_emergency_kernel() {
-        bail!("the device is running the emergency kernel; the PFFS cannot be written");
+        bail!("{}", t!("err.emergency"));
     }
     let (free, wear) = {
         let pffs = Pffs::format(src.flash())?;
@@ -681,7 +695,7 @@ pub fn format(src: &mut Source) -> Result<Report> {
     };
     src.save()?;
     Ok(Report {
-        message: format!("Formatted the PFFS ({free} sectors free)"),
+        message: t!("report.formatted", free = free).into(),
         wear,
     })
 }
@@ -690,7 +704,7 @@ pub fn format(src: &mut Source) -> Result<Report> {
 fn device(slot: &mut Option<Source>) -> Result<&mut Piece> {
     match slot.as_mut() {
         Some(Source::Device(d)) => Ok(d.piece_mut()),
-        _ => bail!("connect a P/ECE first"),
+        _ => bail!("{}", t!("err.connect_first")),
     }
 }
 
@@ -698,35 +712,41 @@ fn device(slot: &mut Option<Source>) -> Result<&mut Piece> {
 pub fn rip(slot: &mut Option<Source>, out: &Path, mut progress: impl FnMut(usize, usize)) -> Result<Report> {
     let piece = device(slot)?;
     let si = *piece.sysinfo();
-    si.validate()
-        .context("cannot determine the flash size from the SYSTEMINFO of this device")?;
+    si.validate().context(t!("err.no_flash_size"))?;
     let data = piece.read_flash(&mut progress)?;
     let mut pfi = PfiImage::from_flash_contents(si, data)?;
     pfi.save(out)
-        .with_context(|| format!("cannot save {}", out.display()))?;
+        .with_context(|| t!("err.cannot_save", path = out.display()))?;
     Ok(Report {
-        message: format!(
-            "Saved the flash ({} KiB) as {}",
-            si.flash_size() / 1024,
-            out.display()
-        ),
+        message: t!(
+            "report.ripped",
+            kib = si.flash_size() / 1024,
+            path = out.display()
+        )
+        .into(),
         wear: WearStats::default(),
     })
 }
 
 /// Transfer a program (.srf or ELF) to the device and start it unless `run` is false (`pfiedit run`).
 pub fn run_program(slot: &mut Option<Source>, path: &Path, run: bool) -> Result<Report> {
-    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let prog = Program::parse(&data).with_context(|| format!("cannot load {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| t!("err.cannot_read", path = path.display()))?;
+    let prog = Program::parse(&data).with_context(|| t!("err.cannot_load", path = path.display()))?;
     device(slot)?.load_program(&prog, run)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (format, bytes) = (prog.format.to_string(), prog.len());
     Ok(Report {
-        message: format!(
-            "Transferred {name} ({}, {} bytes){}",
-            prog.format,
-            prog.len(),
-            if run { " and started it" } else { "" }
-        ),
+        message: if run {
+            t!(
+                "report.transferred_run",
+                name = name,
+                format = format,
+                bytes = bytes
+            )
+        } else {
+            t!("report.transferred", name = name, format = format, bytes = bytes)
+        }
+        .into(),
         wear: WearStats::default(),
     })
 }
@@ -764,19 +784,22 @@ pub fn lcd_png(levels: &[u8], scale: usize) -> Result<Vec<u8>> {
 /// Create a PFI image from `all.bin` (`pfiedit mkpfi`). An image without a PFFS gets an empty one, so that
 /// files can be put into it right away.
 pub fn make_pfi(all_bin: &Path, size: piece_core::FlashSize, out: &Path) -> Result<String> {
-    let bin = std::fs::read(all_bin).with_context(|| format!("cannot read {}", all_bin.display()))?;
+    let bin = std::fs::read(all_bin).with_context(|| t!("err.cannot_read", path = all_bin.display()))?;
     let mut pfi = PfiImage::from_all_bin(&bin, size)?;
     let pffs = match Pffs::open(&mut pfi) {
-        Ok(p) => format!("{} files from all.bin", p.files().len()),
+        Ok(p) => t!(
+            "report.pffs_from_all_bin",
+            files = count(p.files().len(), Unit::File)
+        ),
         Err(piece_core::Error::NotFormatted) => {
             let p = Pffs::format(&mut pfi)?;
-            format!("an empty PFFS, {} sectors free", p.free_sectors())
+            t!("report.pffs_empty", free = p.free_sectors())
         }
         Err(e) => return Err(e.into()),
     };
     pfi.save(out)
-        .with_context(|| format!("cannot save {}", out.display()))?;
-    Ok(format!("Created {} ({pffs})", out.display()))
+        .with_context(|| t!("err.cannot_save", path = out.display()))?;
+    Ok(t!("report.created", path = out.display(), pffs = pffs).into())
 }
 
 /// Icons are enlarged with nearest-neighbour sampling so that they stay sharp on HiDPI displays.
@@ -833,24 +856,24 @@ pub struct PcEntry {
 /// The home folder and the special folders under it (Desktop, Downloads and so on) that exist, for the
 /// PC pane to move to. Each comes with its label in the menu; the path it leads to is the real one, which
 /// differs from the label where the system translates the name (on Linux `~/ダウンロード`, say).
-pub fn special_folders() -> Vec<(&'static str, PathBuf)> {
+pub fn special_folders() -> Vec<(String, PathBuf)> {
     let home = dirs::home_dir();
-    let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    for (label, dir) in [
-        ("Home", home.clone()),
-        ("Desktop", dirs::desktop_dir()),
-        ("Documents", dirs::document_dir()),
-        ("Downloads", dirs::download_dir()),
-        ("Pictures", dirs::picture_dir()),
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for (is_home, label, dir) in [
+        (true, t!("places.home"), home.clone()),
+        (false, t!("places.desktop"), dirs::desktop_dir()),
+        (false, t!("places.documents"), dirs::document_dir()),
+        (false, t!("places.downloads"), dirs::download_dir()),
+        (false, t!("places.pictures"), dirs::picture_dir()),
     ] {
         let Some(dir) = dir.filter(|d| d.is_dir()) else {
             continue;
         };
         // XDG marks a folder it does not use with the home itself: leave such a folder out.
-        if (label != "Home" && home.as_ref() == Some(&dir)) || out.iter().any(|(_, d)| *d == dir) {
+        if (!is_home && home.as_ref() == Some(&dir)) || out.iter().any(|(_, d)| *d == dir) {
             continue;
         }
-        out.push((label, dir));
+        out.push((label.into(), dir));
     }
     out
 }
@@ -922,7 +945,7 @@ fn folders_in(dir: &Path) -> Vec<(String, PathBuf)> {
 /// List a PC directory: directories first, then files, each sorted by name. Hidden entries are skipped.
 pub fn list_dir(dir: &Path) -> Result<Vec<PcEntry>> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+    for e in std::fs::read_dir(dir).with_context(|| t!("err.cannot_read", path = dir.display()))? {
         let Ok(e) = e else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {

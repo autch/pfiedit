@@ -5,6 +5,9 @@
 
 use gpui_kit::base::GlobalState;
 use gpui_kit::*;
+use rust_i18n::t;
+
+use crate::i18n::{self, Choice};
 
 actions!(
     pfiedit,
@@ -35,50 +38,95 @@ actions!(
         PcParentFolder,
         WritePcFiles,
         WritePcFileAs,
-        RunPcProgram
+        RunPcProgram,
+        // View → Language.
+        LanguageSystem,
+        LanguageEnglish,
+        LanguageJapanese
     ]
 );
 
-fn menus() -> Vec<Menu> {
+fn menus(cx: &App) -> Vec<Menu> {
+    let lang = i18n::current(cx);
+    let language = |name: SharedString, choice: Choice, action: Box<dyn Action>| MenuItem::Action {
+        name,
+        action,
+        os_action: None,
+        checked: lang == choice,
+        disabled: false,
+    };
     vec![
-        Menu::new("File").items([
-            MenuItem::action("Open PFI Image…", OpenImage),
-            MenuItem::action("New PFI Image from all.bin…", NewImage),
-            MenuItem::action("Close", CloseSource),
+        Menu::new(t!("menu.file")).items([
+            MenuItem::action(t!("menu.open_image"), OpenImage),
+            MenuItem::action(t!("menu.new_image"), NewImage),
+            MenuItem::action(t!("menu.close"), CloseSource),
             MenuItem::separator(),
-            MenuItem::action("New Window", NewWindow),
+            MenuItem::action(t!("menu.new_window"), NewWindow),
             MenuItem::separator(),
-            MenuItem::action("Quit", Quit),
+            MenuItem::action(
+                if cfg!(target_os = "macos") {
+                    t!("menu.quit_macos")
+                } else {
+                    t!("menu.quit")
+                },
+                Quit,
+            ),
         ]),
-        Menu::new("PFFS").items([
-            MenuItem::action("Write Files…", WriteFiles),
-            MenuItem::action("Write File As…", WriteFileAs),
-            MenuItem::action("Copy to PC", CopyToPc),
-            MenuItem::action("Rename…", RenameFile),
-            MenuItem::action("Delete…", DeleteFiles),
+        Menu::new(t!("menu.pffs")).items([
+            MenuItem::action(t!("menu.write_files"), WriteFiles),
+            MenuItem::action(t!("menu.write_file_as"), WriteFileAs),
+            MenuItem::action(t!("menu.copy_to_pc"), CopyToPc),
+            MenuItem::action(t!("menu.rename"), RenameFile),
+            MenuItem::action(t!("menu.delete"), DeleteFiles),
             MenuItem::separator(),
-            MenuItem::action("Information…", ShowInfo),
-            MenuItem::action("Check…", CheckPffs),
-            MenuItem::action("Defragment", DefragPffs),
-            MenuItem::action("Format…", FormatPffs),
+            MenuItem::action(t!("menu.information"), ShowInfo),
+            MenuItem::action(t!("menu.check"), CheckPffs),
+            MenuItem::action(t!("menu.defragment"), DefragPffs),
+            MenuItem::action(t!("menu.format"), FormatPffs),
         ]),
-        Menu::new("Device").items([
-            MenuItem::action("Connect…", Connect),
+        Menu::new(t!("menu.device")).items([
+            MenuItem::action(t!("menu.connect"), Connect),
             MenuItem::separator(),
-            MenuItem::action("Run Program…", RunProgram),
-            MenuItem::action("Capture Screen…", CaptureScreen),
+            MenuItem::action(t!("menu.run_program"), RunProgram),
+            MenuItem::action(t!("menu.capture_screen"), CaptureScreen),
             MenuItem::separator(),
-            MenuItem::action("Save Flash as PFI Image…", SaveFlashAsPfi),
-            MenuItem::action("Write PFI Image to the P/ECE…", WriteImageToDevice),
+            MenuItem::action(t!("menu.save_flash"), SaveFlashAsPfi),
+            MenuItem::action(t!("menu.write_image"), WriteImageToDevice),
         ]),
-        Menu::new("View").items([MenuItem::action("Refresh", Refresh)]),
-        Menu::new("Help").items([MenuItem::action("About pfiedit…", About)]),
+        Menu::new(t!("menu.view")).items([
+            MenuItem::action(t!("menu.refresh"), Refresh),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new(t!("menu.language")).items([
+                language(
+                    t!("menu.language_system").into(),
+                    Choice::System,
+                    Box::new(LanguageSystem),
+                ),
+                MenuItem::separator(),
+                // The names of the languages are in their own language.
+                language("English".into(), Choice::English, Box::new(LanguageEnglish)),
+                language("日本語".into(), Choice::Japanese, Box::new(LanguageJapanese)),
+            ])),
+        ]),
+        Menu::new(t!("menu.help")).items([MenuItem::action(t!("menu.about"), About)]),
     ]
+}
+
+/// Build the menus in the current language, for the system menu bar and for `AppMenuBar`.
+pub fn reload(cx: &mut App) {
+    // Menu is not Clone: build it twice, once for the system menu bar and once for AppMenuBar.
+    let owned = menus(cx).into_iter().map(Menu::owned).collect();
+    GlobalState::global_mut(cx).set_app_menus(owned);
+    let menus = menus(cx);
+    cx.set_menus(menus);
 }
 
 /// Register the menus, their key bindings and the application-wide actions.
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &LanguageSystem, cx| i18n::choose(Choice::System, cx));
+    cx.on_action(|_: &LanguageEnglish, cx| i18n::choose(Choice::English, cx));
+    cx.on_action(|_: &LanguageJapanese, cx| i18n::choose(Choice::Japanese, cx));
     #[cfg(target_os = "macos")]
     const KEYS: [&str; 4] = ["cmd-o", "cmd-n", "cmd-q", "cmd-i"];
     #[cfg(not(target_os = "macos"))]
@@ -93,7 +141,5 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("f2", RenameFile, Some(crate::app::PFFS_PANE_CONTEXT)),
         KeyBinding::new("delete", DeleteFiles, Some(crate::app::PFFS_PANE_CONTEXT)),
     ]);
-    // Menu is not Clone: build it twice, once for the system menu bar and once for AppMenuBar.
-    GlobalState::global_mut(cx).set_app_menus(menus().into_iter().map(Menu::owned).collect());
-    cx.set_menus(menus());
+    reload(cx);
 }

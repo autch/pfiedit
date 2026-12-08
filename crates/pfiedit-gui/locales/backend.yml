@@ -1,0 +1,183 @@
+_version: 2
+
+# The operations behind the window (backend.rs): what they report and why they fail.
+
+snapshot.device:
+  en: P/ECE at USB %{location}
+  ja: USB %{location} の P/ECE
+snapshot.device_emergency:
+  en: P/ECE at USB %{location} (emergency kernel)
+  ja: USB %{location} の P/ECE（緊急カーネル）
+snapshot.emergency:
+  en: The device is running the emergency kernel; the PFFS is not available.
+  ja: 実機は緊急カーネルで動いているので、PFFS を使えません。
+
+places.home:
+  en: Home
+  ja: ホーム
+places.desktop:
+  en: Desktop
+  ja: デスクトップ
+places.documents:
+  en: Documents
+  ja: ドキュメント
+places.downloads:
+  en: Downloads
+  ja: ダウンロード
+places.pictures:
+  en: Pictures
+  ja: ピクチャ
+
+report.wear:
+  en: " — sectors: %{erased} erased, %{programmed} programmed, %{unchanged} unchanged"
+  ja: " — セクタ: 消去 %{erased}、書き込み %{programmed}、変更なし %{unchanged}"
+report.wrote:
+  en: Wrote %{files}
+  ja: "%{files}を書き込みました"
+report.wrote_from:
+  en: Wrote %{files} from %{from}
+  ja: "%{from} から %{files}を書き込みました"
+report.renamed:
+  en: " (renamed: %{list})"
+  ja: "（名前変更: %{list}）"
+report.wrote_image:
+  en: Wrote %{parts} of %{image}
+  ja: "%{image} の%{parts}を書き込みました"
+report.and:
+  en: " and "
+  ja: と
+report.part_pffs:
+  en: PFFS
+  ja: PFFS
+report.part_system:
+  en: system area
+  ja: システム領域
+report.part_system_same:
+  en: system area (unchanged)
+  ja: システム領域（変更なし）
+report.copied:
+  en: Copied %{files} to %{dir}
+  ja: "%{files}を %{dir} にコピーしました"
+report.deleted:
+  en: Deleted %{files}
+  ja: "%{files}を削除しました"
+report.wrote_as:
+  en: Wrote %{host} as %{name}
+  ja: "%{host} を %{name} として書き込みました"
+report.renamed_file:
+  en: Renamed %{old} to %{new}
+  ja: "%{old} を %{new} に名前を変えました"
+report.defrag_nothing:
+  en: Already defragmented (%{free} sectors free)
+  ja: デフラグ済みです（空きセクタ %{free}）
+report.defrag:
+  en: "Defragmented: %{moved} files moved, %{fragmented} of them were not in consecutive sectors (%{free} sectors free)"
+  ja: "デフラグしました: %{moved} 個のファイルを移動、そのうち %{fragmented} 個は連続したセクタにありませんでした（空きセクタ %{free}）"
+report.formatted:
+  en: Formatted the PFFS (%{free} sectors free)
+  ja: PFFS をフォーマットしました（空きセクタ %{free}）
+report.ripped:
+  en: Saved the flash (%{kib} KiB) as %{path}
+  ja: フラッシュ（%{kib} KiB）を %{path} に保存しました
+report.transferred:
+  en: Transferred %{name} (%{format}, %{bytes} bytes)
+  ja: "%{name}（%{format}、%{bytes} バイト）を転送しました"
+report.transferred_run:
+  en: Transferred %{name} (%{format}, %{bytes} bytes) and started it
+  ja: "%{name}（%{format}、%{bytes} バイト）を転送して起動しました"
+report.pffs_from_all_bin:
+  en: "%{files} from all.bin"
+  ja: all.bin にあった %{files}
+report.pffs_empty:
+  en: an empty PFFS, %{free} sectors free
+  ja: 空の PFFS、空きセクタ %{free}
+report.created:
+  en: Created %{path} (%{pffs})
+  ja: "%{path} を作りました（%{pffs}）"
+
+plan.no_pffs:
+  en: no valid PFFS
+  ja: 有効な PFFS なし
+plan.image_info:
+  en: BIOS v%{bios} (%{date}), %{kib} KiB flash, %{files}
+  ja: BIOS v%{bios}（%{date}）、フラッシュ %{kib} KiB、%{files}
+plan.device_info:
+  en: USB %{location}, BIOS v%{bios}
+  ja: USB %{location}、BIOS v%{bios}
+plan.device_info_emergency:
+  en: USB %{location}, BIOS v%{bios} (emergency kernel)
+  ja: USB %{location}、BIOS v%{bios}（緊急カーネル）
+
+log.pffs:
+  en: Writing the PFFS with the kernel's flash commands
+  ja: カーネルのフラッシュ命令で PFFS を書き込みます
+log.pffs_forced:
+  en: "Writing the PFFS with the kernel's flash commands: every sector is erased and written (forced)"
+  ja: カーネルのフラッシュ命令で PFFS を書き込みます。すべてのセクタを消去して書き込みます（強制）
+log.pffs_progress:
+  en: Writing the PFFS… %{done} / %{total} KiB
+  ja: PFFS を書き込んでいます… %{done} / %{total} KiB
+log.pffs_done:
+  en: "PFFS written: sectors %{erased} erased, %{programmed} programmed without erase, %{unchanged} unchanged"
+  ja: "PFFS を書き込みました: セクタの消去 %{erased}、消去なしの書き込み %{programmed}、変更なし %{unchanged}"
+log.system_forced:
+  en: Sending the whole system area to ku (forced)
+  ja: システム領域を丸ごと ku に送ります（強制）
+log.system_compare:
+  en: Comparing the system area with the device
+  ja: システム領域を実機と比べています
+log.system_same:
+  en: "System area: same as the image, nothing written"
+  ja: "システム領域: イメージと同じなので、何も書き込みません"
+log.ku_running:
+  en: "ku is running: it rewrites %{start}-%{end} (%{sectors} sectors, %{bytes} byte image)"
+  ja: "ku が動いています: %{start}-%{end} を書き直します（%{sectors} セクタ、イメージ %{bytes} バイト）"
+log.press_a:
+  en: Press A on the P/ECE (or wait 10 seconds). Do not unplug the USB cable or reset the P/ECE while it writes.
+  ja: P/ECE の A ボタンを押してください（10 秒待っても構いません）。書き込み中は USB 接続を抜いたり P/ECE をリセットしたりしないでください。
+log.restarts:
+  en: The P/ECE restarts when the kernel has been written.
+  ja: カーネルを書き込むと、P/ECE は再起動します。
+log.wait_a:
+  en: "ku is running: press A on the P/ECE (or wait 10 s) — %{secs} s"
+  ja: "ku が動いています: P/ECE の A ボタンを押してください（10 秒待っても構いません） — %{secs} 秒"
+log.wait_ku:
+  en: Waiting for ku to write the flash and restart the P/ECE… %{secs} s
+  ja: ku がフラッシュを書き込んで P/ECE を再起動するのを待っています… %{secs} 秒
+log.system_done:
+  en: System area written and verified (BIOS v%{bios})
+  ja: システム領域を書き込み、検証しました（BIOS v%{bios}）
+
+err.cannot_open:
+  en: cannot open %{path}
+  ja: "%{path} を開けません"
+err.cannot_save:
+  en: cannot save %{path}
+  ja: "%{path} を保存できません"
+err.cannot_read:
+  en: cannot read %{path}
+  ja: "%{path} を読めません"
+err.cannot_write:
+  en: cannot write %{path}
+  ja: "%{path} に書き込めません"
+err.cannot_load:
+  en: cannot load %{path}
+  ja: "%{path} を読み込めません"
+err.no_valid_name:
+  en: "%{host}: cannot make a valid PFFS name"
+  ja: "%{host}: PFFS で使える名前を作れません"
+err.bad_name:
+  en: "%{name}: not a valid PFFS name"
+  ja: "%{name}: PFFS では使えない名前です"
+err.no_files:
+  en: no files to write
+  ja: 書き込むファイルがありません
+err.connect_first:
+  en: connect a P/ECE first
+  ja: 先に P/ECE に接続してください
+err.emergency:
+  en: the device is running the emergency kernel; the PFFS cannot be written
+  ja: 実機は緊急カーネルで動いているので、PFFS に書き込めません
+err.no_flash_size:
+  en: cannot determine the flash size from the SYSTEMINFO of this device
+  ja: この実機の SYSTEMINFO からフラッシュの容量が分かりません

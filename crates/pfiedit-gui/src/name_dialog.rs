@@ -9,7 +9,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use piece_core::{suggest_name, validate_name};
+use piece_core::{NameError, suggest_name, validate_name};
+use rust_i18n::t;
 
 use crate::app::PfiEditor;
 
@@ -56,12 +57,19 @@ impl NameDialog {
                 }
             }
         };
-        let title = match &purpose {
-            NamePurpose::Rename { old } => format!("Rename {old}"),
-            NamePurpose::WriteAs { path } => format!(
-                "Write {} As",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ),
+        // Made each time the dialog is drawn, so that it follows a change of the language.
+        let title = {
+            let purpose = purpose.clone();
+            move || -> String {
+                match &purpose {
+                    NamePurpose::Rename { old } => t!("name.title_rename", old = old).into(),
+                    NamePurpose::WriteAs { path } => t!(
+                        "name.title_write_as",
+                        host = path.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                    .into(),
+                }
+            }
         };
         let view = cx.new(|cx| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
@@ -87,7 +95,7 @@ impl NameDialog {
                 input.focus_handle(cx).focus(window, cx);
             }
             dialog
-                .title(title.clone())
+                .title(title())
                 .w(px(440.))
                 .when(cfg!(feature = "screenshot"), |d| {
                     d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
@@ -111,21 +119,23 @@ impl NameDialog {
     fn verdict(&self, cx: &App) -> Verdict {
         let name = self.name(cx);
         if let Err(e) = validate_name(&name) {
-            return Verdict::Bad(format!(
-                "{}. Names are up to 8 characters, a dot and up to 3 characters.",
-                capitalize(&e.to_string())
-            ));
+            let why = match e {
+                NameError::EmptyBase => t!("name.empty_base"),
+                NameError::BaseTooLong => t!("name.base_too_long"),
+                NameError::EmptyExt => t!("name.empty_ext"),
+                NameError::ExtTooLong => t!("name.ext_too_long"),
+                NameError::BadChar => t!("name.bad_char"),
+            };
+            return Verdict::Bad(t!("name.rule", why = why).into());
         }
         let exists = self.existing.contains(&name);
         match &self.purpose {
             // Unchanged, as when the dialog opens: nothing to complain about yet.
             NamePurpose::Rename { old } if *old == name => Verdict::Bad(String::new()),
-            NamePurpose::Rename { .. } if exists => {
-                Verdict::Bad(format!("A file named {name} already exists."))
-            }
+            NamePurpose::Rename { .. } if exists => Verdict::Bad(t!("name.exists", name = name).into()),
             NamePurpose::Rename { .. } => Verdict::Ok(None),
             NamePurpose::WriteAs { .. } if exists => {
-                Verdict::Ok(Some(format!("The existing {name} will be replaced.")))
+                Verdict::Ok(Some(t!("name.replaced", name = name).into()))
             }
             NamePurpose::WriteAs { .. } => Verdict::Ok(None),
         }
@@ -158,15 +168,15 @@ impl Render for NameDialog {
             Verdict::Ok(None) => (String::new(), theme.muted_foreground, true),
         };
         let action = match self.purpose {
-            NamePurpose::Rename { .. } => "Rename",
-            NamePurpose::WriteAs { .. } => "Write",
+            NamePurpose::Rename { .. } => t!("name.rename"),
+            NamePurpose::WriteAs { .. } => t!("button.write"),
         };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .text_sm()
-            .child("Name on the PFFS:")
+            .child(t!("name.label").to_string())
             .child(Input::new(&self.input).id("name-input"))
             .child(div().min_h(px(20.)).text_color(color).child(message))
             .child(
@@ -176,7 +186,7 @@ impl Render for NameDialog {
                     .gap_2()
                     .child(
                         Button::new("name-cancel")
-                            .label("Cancel")
+                            .label(t!("button.cancel"))
                             .on_click(cx.listener(|_, _, window, cx| window.close_dialog(cx))),
                     )
                     .child(
@@ -187,13 +197,5 @@ impl Render for NameDialog {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
     }
 }

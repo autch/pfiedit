@@ -21,6 +21,7 @@ use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use piece_core::{MAX_DIR, Problem, Severity, sector_count};
 use piece_usb::DeviceEntry;
+use rust_i18n::t;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
 use crate::capture_dialog::CaptureDialog;
@@ -120,7 +121,7 @@ impl PfiEditor {
             pc_dir: PathBuf::new(),
             pc_entries: Vec::new(),
             pc_selected: BTreeSet::new(),
-            status: "Open a PFI image or connect a P/ECE.".into(),
+            status: t!("status.start").into(),
             busy: false,
             pc_scroll: UniformListScrollHandle::new(),
             pffs_scroll: UniformListScrollHandle::new(),
@@ -133,6 +134,17 @@ impl PfiEditor {
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
         };
         window.focus(&this.pffs_focus, cx);
+        // A new language: rebuild the menu bar of the window; everything else is drawn again anyway.
+        cx.observe_global::<crate::i18n::Language>(|this, cx| {
+            if let Some(bar) = &this.menu_bar {
+                bar.update(cx, |bar, cx| bar.reload(cx));
+            }
+            if !this.busy {
+                this.status = t!("status.ready").into();
+            }
+            cx.notify();
+        })
+        .detach();
         this.set_pc_dir(pc_dir);
         if let Some(path) = opts.image {
             // Opening an image is fast, so it is done synchronously at startup.
@@ -140,7 +152,7 @@ impl PfiEditor {
                 Ok(mut src) => {
                     this.snapshot = Some(backend::snapshot(&mut src));
                     *this.shared.lock().unwrap() = Some(src);
-                    this.status = format!("Opened {}", path.display()).into();
+                    this.status = t!("status.opened", path = path.display()).into();
                 }
                 Err(e) => this.status = format!("{e:#}").into(),
             }
@@ -251,8 +263,8 @@ impl PfiEditor {
                 let is_device = snap.as_ref().is_some_and(|s| s.is_device);
                 this.status = match result {
                     Ok(Some(report)) => report.status_line(is_device).into(),
-                    Ok(None) => "Ready".into(),
-                    Err(e) => format!("Error: {e:#}").into(),
+                    Ok(None) => t!("status.ready").into(),
+                    Err(e) => t!("status.error", error = format!("{e:#}")).into(),
                 };
                 this.snapshot = snap;
                 this.selected.clear();
@@ -282,7 +294,7 @@ impl PfiEditor {
             let mut guard = shared.lock().unwrap();
             match guard.as_mut() {
                 Some(src) => op(src),
-                None => Err(anyhow::anyhow!("nothing is open")),
+                None => Err(anyhow::anyhow!(t!("error.nothing_open"))),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -291,10 +303,10 @@ impl PfiEditor {
                 this.busy = false;
                 match result {
                     Ok(value) => {
-                        this.status = "Ready".into();
+                        this.status = t!("status.ready").into();
                         show(this, value, window, cx);
                     }
-                    Err(e) => this.status = format!("Error: {e:#}").into(),
+                    Err(e) => this.status = t!("status.error", error = format!("{e:#}")).into(),
                 }
                 cx.notify();
             })
@@ -306,16 +318,17 @@ impl PfiEditor {
     /// Whether the PFFS can be changed now, or why not (shown in the status bar).
     fn can_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let why = match &self.snapshot {
-            _ if self.busy => Some("Wait until the current operation has finished."),
-            None => Some("Open a PFI image or connect a P/ECE first."),
-            Some(s) if s.pffs_error.is_some() => Some("The PFFS is not available."),
+            _ if self.busy => Some(t!("status.wait")),
+            None => Some(t!("status.open_first")),
+            Some(s) if s.pffs_error.is_some() => Some(t!("status.no_pffs")),
             Some(_) => None,
         };
+        let ok = why.is_none();
         if let Some(why) = why {
             self.status = why.into();
             cx.notify();
         }
-        why.is_none()
+        ok
     }
 
     fn open_image(&mut self, cx: &mut Context<Self>) {
@@ -323,7 +336,7 @@ impl PfiEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open PFI image".into()),
+            prompt: Some(t!("prompt.open_image").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -331,7 +344,7 @@ impl PfiEditor {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.run("Opening", cx, move |slot| {
+                this.run(&t!("busy.opening"), cx, move |slot| {
                     *slot = Some(Source::open_image(&path)?);
                     Ok(None)
                 })
@@ -349,7 +362,7 @@ impl PfiEditor {
         let list = match backend::devices() {
             Ok(list) => list,
             Err(e) => {
-                self.status = format!("Error: {e:#}").into();
+                self.status = t!("status.error", error = format!("{e:#}")).into();
                 cx.notify();
                 return;
             }
@@ -368,9 +381,9 @@ impl PfiEditor {
         match available.len() {
             0 => {
                 self.status = if elsewhere.is_empty() {
-                    "No P/ECE found (check that it is connected via USB).".into()
+                    t!("status.no_device").into()
                 } else {
-                    "Every connected P/ECE is already open in another window.".into()
+                    t!("status.all_devices_open").into()
                 };
                 cx.notify();
             }
@@ -380,18 +393,16 @@ impl PfiEditor {
                     .iter()
                     .map(|d| format!("USB {}", d.location()))
                     .collect();
+                let cancel = t!("button.cancel");
                 let mut buttons: Vec<&str> = labels.iter().map(String::as_str).collect();
-                buttons.push("Cancel");
-                let mut detail = "P/ECEs are told apart by the USB port they are plugged into.".to_string();
+                buttons.push(&cancel);
+                let mut detail = t!("connect.detail").to_string();
                 if !elsewhere.is_empty() {
-                    detail.push_str(&format!(
-                        " Already open in another window: {}.",
-                        elsewhere.join(", ")
-                    ));
+                    detail.push_str(&t!("connect.elsewhere", list = elsewhere.join(", ")));
                 }
                 let answer = window.prompt(
                     PromptLevel::Info,
-                    &format!("{} P/ECEs are connected. Which one?", available.len()),
+                    &t!("connect.which", n = available.len()),
                     Some(&detail),
                     &buttons,
                     cx,
@@ -410,7 +421,7 @@ impl PfiEditor {
     }
 
     fn connect_to(&mut self, entry: DeviceEntry, cx: &mut Context<Self>) {
-        let label = format!("Connecting to the P/ECE at USB {}", entry.location());
+        let label = t!("busy.connecting", location = entry.location());
         self.run(&label, cx, move |slot| {
             *slot = None; // release a previous connection first
             *slot = Some(Source::connect(&entry)?);
@@ -421,7 +432,7 @@ impl PfiEditor {
     /// Open the "Write PFI Image to the P/ECE" dialog.
     fn open_write_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.snapshot.as_ref().is_some_and(|s| s.is_device) {
-            self.status = "Connect a P/ECE first.".into();
+            self.status = t!("status.connect_first").into();
             cx.notify();
             return;
         }
@@ -444,7 +455,7 @@ impl PfiEditor {
             s.is_device = true;
         }
         self.busy = true;
-        self.status = "Reading the flash… 384 / 2048 KiB".into();
+        self.status = t!("busy.reading_flash_progress", done = 384, total = 2048).into();
         cx.notify();
     }
 
@@ -460,7 +471,7 @@ impl PfiEditor {
             return false;
         }
         self.busy = true;
-        self.status = "Working in a dialog…".into();
+        self.status = t!("status.in_dialog").into();
         cx.notify();
         true
     }
@@ -468,22 +479,23 @@ impl PfiEditor {
     /// The dialog is done with the source and changed nothing: the listing need not be read again.
     pub(crate) fn end_external_quietly(&mut self, cx: &mut Context<Self>) {
         self.busy = false;
-        self.status = "Ready".into();
+        self.status = t!("status.ready").into();
         cx.notify();
     }
 
     /// Whether a device is connected and free, or why not (shown in the status bar).
     fn device_ready(&mut self, cx: &mut Context<Self>) -> bool {
         let why = match &self.snapshot {
-            _ if self.busy => Some("Wait until the current operation has finished."),
+            _ if self.busy => Some(t!("status.wait")),
             Some(s) if s.is_device => None,
-            _ => Some("Connect a P/ECE first (Device → Connect…)."),
+            _ => Some(t!("status.connect_first_menu")),
         };
+        let ok = why.is_none();
         if let Some(why) = why {
             self.status = why.into();
             cx.notify();
         }
-        why.is_none()
+        ok
     }
 
     /// Read the whole flash of the device into a PFI image chosen by the user.
@@ -491,7 +503,7 @@ impl PfiEditor {
         if !self.device_ready(cx) {
             return;
         }
-        self.status = "Choose where to save the PFI image…".into();
+        self.status = t!("status.choose_save_image").into();
         cx.notify();
         let dir = self.pc_dir.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -501,13 +513,16 @@ impl PfiEditor {
             };
             this.update(cx, |this, cx| {
                 let live = this.live_status.clone();
-                this.run("Reading the flash", cx, move |slot| {
+                this.run(&t!("busy.reading_flash"), cx, move |slot| {
                     backend::rip(slot, &path, |done, total| {
-                        *live.lock().unwrap() = Some(format!(
-                            "Reading the flash… {} / {} KiB",
-                            done / 1024,
-                            total / 1024
-                        ));
+                        *live.lock().unwrap() = Some(
+                            t!(
+                                "busy.reading_flash_progress",
+                                done = done / 1024,
+                                total = total / 1024
+                            )
+                            .into(),
+                        );
                     })
                     .map(Some)
                 })
@@ -537,7 +552,7 @@ impl PfiEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Run on the P/ECE".into()),
+            prompt: Some(t!("prompt.run").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -558,7 +573,7 @@ impl PfiEditor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.run(&format!("Transferring {name}"), cx, move |slot| {
+        self.run(&t!("busy.transferring", name = name), cx, move |slot| {
             backend::run_program(slot, &path, true).map(Some)
         });
     }
@@ -569,7 +584,7 @@ impl PfiEditor {
         match files.as_slice() {
             [path] if backend::is_program(path) => self.run_program(path.clone(), cx),
             _ => {
-                self.status = "Select one program (.srf or .elf) to run.".into();
+                self.status = t!("status.select_program").into();
                 cx.notify();
             }
         }
@@ -591,7 +606,7 @@ impl PfiEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose all.bin".into()),
+            prompt: Some(t!("prompt.choose_all_bin").into()),
         });
         let dir = self.pc_dir.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -602,11 +617,9 @@ impl PfiEditor {
             let Ok(answer) = this.update_in(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Info,
-                    "Flash size of the new image?",
-                    Some(
-                        "512 KiB is the flash of the P/ECE as sold; 2 MiB is for P/ECEs with a larger flash.",
-                    ),
-                    &["512 KiB", "2 MiB", "Cancel"],
+                    &t!("new_image.title"),
+                    Some(&t!("new_image.detail")),
+                    &["512 KiB", "2 MiB", &*t!("button.cancel")],
                     cx,
                 )
             }) else {
@@ -622,13 +635,13 @@ impl PfiEditor {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.run("Creating the image", cx, move |slot| {
+                this.run(&t!("busy.creating_image"), cx, move |slot| {
                     let mut message = backend::make_pfi(&all_bin, size, &out)?;
                     // Open it, unless the window already shows something.
                     if slot.is_none() {
                         *slot = Some(Source::open_image(&out)?);
                     } else {
-                        message.push_str("; open it with File → Open PFI Image…");
+                        message.push_str(&t!("new_image.open_it"));
                     }
                     Ok(Some(Report {
                         message,
@@ -644,7 +657,7 @@ impl PfiEditor {
     /// The dialog is done with the source: show its result and read the listing again.
     pub(crate) fn end_external(&mut self, result: Option<Result<Report, String>>, cx: &mut Context<Self>) {
         self.busy = false;
-        self.run("Reading", cx, move |_| match result {
+        self.run(&t!("busy.reading"), cx, move |_| match result {
             Some(Ok(report)) => Ok(Some(report)),
             Some(Err(e)) => Err(anyhow::anyhow!(e)),
             None => Ok(None),
@@ -663,12 +676,8 @@ impl PfiEditor {
                         .flex_col()
                         .gap_3()
                         .text_sm()
-                        .child("An editor for the flash of the P/ECE: PFI images and devices connected via USB.")
-                        .child(
-                            "pfiedit is under the MIT License. Parts of it are derived from the P/ECE SDK \
-                             (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.) and are redistributed \
-                             under the terms of AQUAPLUS; see LICENSE-PIECE-SDK.md for the files they are based on.",
-                        )
+                        .child(t!("about.what").to_string())
+                        .child(t!("about.license").to_string())
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
@@ -696,20 +705,20 @@ impl PfiEditor {
         if let Err(e) = gpui_kit::open_window(crate::window_options(bounds, true), cx, move |window, cx| {
             cx.new(|cx| PfiEditor::new(start, window, cx))
         }) {
-            self.status = format!("Error: {e:#}").into();
+            self.status = t!("status.error", error = format!("{e:#}")).into();
             cx.notify();
         }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.run("Closing", cx, |slot| {
+        self.run(&t!("busy.closing"), cx, |slot| {
             *slot = None;
             Ok(None)
         });
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.run("Reading", cx, |_| Ok(None));
+        self.run(&t!("busy.reading"), cx, |_| Ok(None));
     }
 
     /// Write PC files, folders (the files in them) and file sets. A folder can hold many files, so its files
@@ -721,16 +730,16 @@ impl PfiEditor {
         let pc = match backend::collect_pc_files(&paths) {
             Ok(pc) => pc,
             Err(e) => {
-                self.status = format!("Error: {e:#}").into();
+                self.status = t!("status.error", error = format!("{e:#}")).into();
                 cx.notify();
                 return;
             }
         };
         if pc.files.is_empty() {
             self.status = if pc.folders.is_empty() {
-                "No files to write.".into()
+                t!("status.no_files").into()
             } else {
-                format!("No files in {}.", pc.folders.join(", ")).into()
+                t!("status.no_files_in", folders = pc.folders.join(", ")).into()
             };
             cx.notify();
             return;
@@ -746,18 +755,18 @@ impl PfiEditor {
             .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
             .collect();
         if pc.files.len() > MAX_LISTED {
-            names.push(format!("… and {} more", pc.files.len() - MAX_LISTED));
+            names.push(t!("list.and_more", n = pc.files.len() - MAX_LISTED).into());
         }
-        let detail = format!(
-            "From {}: {}\n\nFiles in subfolders are not included. Files with the same name on the PFFS are replaced.",
-            pc.folders.join(", "),
-            names.join(", ")
+        let detail = t!(
+            "write_folder.detail",
+            folders = pc.folders.join(", "),
+            names = names.join(", ")
         );
         let answer = window.prompt(
             PromptLevel::Info,
-            &format!("Write {} to the P/ECE?", plural(pc.files.len(), "file")),
+            &t!("write_folder.title", files = count(pc.files.len(), Unit::File)),
             Some(&detail),
-            &["Write", "Cancel"],
+            &[&*t!("button.write"), &*t!("button.cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -770,8 +779,10 @@ impl PfiEditor {
     }
 
     fn write_pc_files(&mut self, pc: backend::PcFiles, cx: &mut Context<Self>) {
-        self.run("Writing", cx, move |slot| {
-            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+        self.run(&t!("busy.writing"), cx, move |slot| {
+            let src = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
             backend::write_files(src, &pc).map(Some)
         });
     }
@@ -781,7 +792,7 @@ impl PfiEditor {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Write to P/ECE".into()),
+            prompt: Some(t!("prompt.write").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -795,8 +806,10 @@ impl PfiEditor {
         if names.is_empty() {
             return;
         }
-        self.run("Copying to the PC", cx, move |slot| {
-            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+        self.run(&t!("busy.copying"), cx, move |slot| {
+            let src = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
             backend::extract(src, &names, &dir).map(Some)
         });
     }
@@ -817,16 +830,16 @@ impl PfiEditor {
         }
         let names = self.selected_names();
         if names.is_empty() {
-            self.status = "Select the files to delete first.".into();
+            self.status = t!("status.select_delete").into();
             cx.notify();
             return;
         }
         let detail = names.join(", ");
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Delete {} file(s) from the PFFS?", names.len()),
+            &t!("delete.title", files = count(names.len(), Unit::File)),
             Some(&detail),
-            &["Delete", "Cancel"],
+            &[&*t!("button.delete"), &*t!("button.cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -834,8 +847,10 @@ impl PfiEditor {
                 return;
             }
             this.update(cx, |this, cx| {
-                this.run("Deleting", cx, move |slot| {
-                    let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+                this.run(&t!("busy.deleting"), cx, move |slot| {
+                    let src = slot
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
                     backend::delete(src, &names).map(Some)
                 })
             })
@@ -847,7 +862,7 @@ impl PfiEditor {
     fn copy_selected_to_pc(&mut self, cx: &mut Context<Self>) {
         let names = self.selected_names();
         if names.is_empty() {
-            self.status = "Select the files to copy first.".into();
+            self.status = t!("status.select_copy").into();
             cx.notify();
             return;
         }
@@ -862,7 +877,7 @@ impl PfiEditor {
         }
         let names = self.selected_names();
         let [old] = names.as_slice() else {
-            self.status = "Select one file to rename.".into();
+            self.status = t!("status.select_rename").into();
             cx.notify();
             return;
         };
@@ -871,8 +886,10 @@ impl PfiEditor {
     }
 
     pub(crate) fn rename_file(&mut self, old: String, new: String, cx: &mut Context<Self>) {
-        self.run("Renaming", cx, move |slot| {
-            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+        self.run(&t!("busy.renaming"), cx, move |slot| {
+            let src = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
             backend::rename(src, &old, &new).map(Some)
         });
     }
@@ -886,7 +903,7 @@ impl PfiEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Write to P/ECE as".into()),
+            prompt: Some(t!("prompt.write_as").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -927,7 +944,7 @@ impl PfiEditor {
             .map(|e| e.path.clone())
             .collect();
         if paths.is_empty() {
-            self.status = "Select the PC files to write first.".into();
+            self.status = t!("status.select_pc_write").into();
             cx.notify();
             return;
         }
@@ -940,7 +957,7 @@ impl PfiEditor {
         }
         let paths = self.selected_pc_files();
         let [path] = paths.as_slice() else {
-            self.status = "Select one PC file to write under another name.".into();
+            self.status = t!("status.select_pc_write_as").into();
             cx.notify();
             return;
         };
@@ -968,12 +985,8 @@ impl PfiEditor {
         self.activate(Pane::Pc, window, cx);
         match paths {
             [dir] if dir.is_dir() => self.set_pc_dir(dir.clone()),
-            [_] => {
-                self.status = "Only a folder can be dropped here, to open it. To write files to the P/ECE, \
-                               drop them onto the right pane."
-                    .into()
-            }
-            _ => self.status = "Drop a single folder here to open it.".into(),
+            [_] => self.status = t!("status.drop_folder_only").into(),
+            _ => self.status = t!("status.drop_one_folder").into(),
         }
         cx.notify();
     }
@@ -986,8 +999,10 @@ impl PfiEditor {
     }
 
     pub(crate) fn write_file_as(&mut self, path: PathBuf, name: String, cx: &mut Context<Self>) {
-        self.run("Writing", cx, move |slot| {
-            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+        self.run(&t!("busy.writing"), cx, move |slot| {
+            let src = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
             backend::write_file_as(src, &path, &name).map(Some)
         });
     }
@@ -1002,42 +1017,51 @@ impl PfiEditor {
     /// SYSTEMINFO and the PFFS usage of what is open.
     fn show_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.snapshot.clone() else {
-            self.status = "Open a PFI image or connect a P/ECE first.".into();
+            self.status = t!("status.open_first").into();
             cx.notify();
             return;
         };
-        let mut rows: Vec<(&str, String)> = Vec::new();
+        let mut rows: Vec<(String, String)> = Vec::new();
         match (&s.path, &s.location) {
             (Some(p), _) => {
                 // A path has no spaces to wrap at: show the folder and the name on lines of their own.
                 let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
-                rows.push(("PFI image", format!("{name}\nin {dir}")))
+                rows.push((
+                    t!("info.image").into(),
+                    t!("info.image_value", name = name, dir = dir).into(),
+                ))
             }
-            (None, Some(l)) => rows.push(("USB location", l.clone())),
+            (None, Some(l)) => rows.push((t!("info.location").into(), l.clone())),
             _ => {}
         }
-        rows.push(("Flash", format!("{} KiB", s.sysinfo.flash_size() / 1024)));
+        rows.push((
+            t!("info.flash").into(),
+            format!("{} KiB", s.sysinfo.flash_size() / 1024),
+        ));
         let mut sysinfo = s.sysinfo.to_string();
         if s.sysinfo.is_emergency_kernel() {
-            sysinfo.push_str("\n(emergency kernel)");
+            sysinfo.push('\n');
+            sysinfo.push_str(&t!("info.emergency"));
         }
         let pffs = match &s.pffs_error {
             Some(e) => e.clone(),
             None => {
                 let bytes: u64 = s.files.iter().map(|f| f.size as u64).sum();
-                format!(
-                    "{} in {}\n{} of {} sectors free ({} KiB)\n{} of {MAX_DIR} directory entries free",
-                    plural(s.files.len(), "file"),
-                    format_size(bytes),
-                    s.free_sectors,
-                    s.capacity_sectors,
-                    s.free_sectors * 4,
-                    s.free_entries
+                t!(
+                    "info.pffs_value",
+                    files = count(s.files.len(), Unit::File),
+                    size = format_size(bytes),
+                    free = s.free_sectors,
+                    capacity = s.capacity_sectors,
+                    kib = s.free_sectors * 4,
+                    entries = s.free_entries,
+                    max_entries = MAX_DIR
                 )
+                .into()
             }
         };
-        let title = s.description.clone();
+        let title = s.description();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let row = |label: &str, value: String| {
@@ -1079,25 +1103,25 @@ impl PfiEditor {
             return;
         }
         self.query(
-            "Checking the PFFS",
+            &t!("busy.checking"),
             window,
             cx,
             backend::check,
             |this, problems, window, cx| {
                 let count = |s| problems.iter().filter(|p| p.severity == s).count();
                 let found: Vec<String> = [
-                    (count(Severity::Error), "error"),
-                    (count(Severity::Warning), "warning"),
-                    (count(Severity::Notice), "notice"),
+                    (count(Severity::Error), Unit::Error),
+                    (count(Severity::Warning), Unit::Warning),
+                    (count(Severity::Notice), Unit::Notice),
                 ]
                 .into_iter()
                 .filter(|&(n, _)| n > 0)
-                .map(|(n, unit)| plural(n, unit))
+                .map(|(n, unit)| self::count(n, unit))
                 .collect();
                 this.status = if found.is_empty() {
-                    "Check: no problems found".into()
+                    t!("check.status_none").into()
                 } else {
-                    format!("Check: {}", found.join(", ")).into()
+                    t!("check.status", found = found.join(&t!("list.separator"))).into()
                 };
                 show_problems(problems, window, cx);
             },
@@ -1112,9 +1136,9 @@ impl PfiEditor {
         if self.snapshot.as_ref().is_some_and(|s| s.is_device) {
             let answer = window.prompt(
                 PromptLevel::Info,
-                backend::DEFRAG_ON_DEVICE,
-                Some(backend::DEFRAG_ON_DEVICE_DETAIL),
-                &["OK"],
+                &t!("defrag.device_title"),
+                Some(&t!("defrag.device_detail")),
+                &[&*t!("button.ok")],
                 cx,
             );
             cx.spawn(async move |_, _| {
@@ -1123,8 +1147,10 @@ impl PfiEditor {
             .detach();
             return;
         }
-        self.run("Defragmenting the PFFS", cx, |slot| {
-            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+        self.run(&t!("busy.defragmenting"), cx, |slot| {
+            let src = slot
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
             backend::defrag(src).map(Some)
         });
     }
@@ -1132,7 +1158,7 @@ impl PfiEditor {
     /// Format the PFFS after asking.
     fn format_pffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.snapshot else {
-            self.status = "Open a PFI image or connect a P/ECE first.".into();
+            self.status = t!("status.open_first").into();
             cx.notify();
             return;
         };
@@ -1140,27 +1166,24 @@ impl PfiEditor {
             return;
         }
         if s.sysinfo.is_emergency_kernel() {
-            self.status = "The PFFS cannot be formatted from the emergency kernel.".into();
+            self.status = t!("status.format_emergency").into();
             cx.notify();
             return;
         }
         let detail = if s.pffs_error.is_some() {
-            format!(
-                "The PFFS of {} is not readable now; it is made empty.",
-                s.description
-            )
+            t!("format.detail_unreadable", source = s.description())
         } else {
-            format!(
-                "{} on {} WILL BE LOST. THIS CANNOT BE UNDONE.",
-                plural(s.files.len(), "file"),
-                s.description
+            t!(
+                "format.detail",
+                files = count(s.files.len(), Unit::File),
+                source = s.description()
             )
         };
         let answer = window.prompt(
             PromptLevel::Critical,
-            "Format the PFFS?",
+            &t!("format.title"),
             Some(&detail),
-            &["Format", "Cancel"],
+            &[&*t!("button.format"), &*t!("button.cancel")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -1168,8 +1191,10 @@ impl PfiEditor {
                 return;
             }
             this.update(cx, |this, cx| {
-                this.run("Formatting", cx, |slot| {
-                    let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+                this.run(&t!("busy.formatting"), cx, |slot| {
+                    let src = slot
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!(t!("error.nothing_open")))?;
                     backend::format(src).map(Some)
                 })
             })
@@ -1250,7 +1275,7 @@ impl PfiEditor {
             .child(
                 Button::new("open")
                     .icon(Icon::new(IconName::FolderOpen))
-                    .label("Open PFI…")
+                    .label(t!("toolbar.open"))
                     .small()
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.open_image(cx))),
@@ -1258,14 +1283,14 @@ impl PfiEditor {
             .child(
                 Button::new("connect")
                     .icon(Icon::new(IconName::Usb))
-                    .label("Connect P/ECE")
+                    .label(t!("toolbar.connect"))
                     .small()
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
             )
             .child(
                 Button::new("close")
-                    .label("Close")
+                    .label(t!("toolbar.close"))
                     .small()
                     .disabled(busy || !open)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -1274,7 +1299,7 @@ impl PfiEditor {
             .child(
                 Button::new("write")
                     .icon(Icon::new(IconName::ArrowRight))
-                    .label("Write…")
+                    .label(t!("toolbar.write"))
                     .small()
                     .disabled(busy || !has_pffs)
                     .on_click(cx.listener(|this, _, window, cx| this.write_dialog(window, cx))),
@@ -1282,7 +1307,7 @@ impl PfiEditor {
             .child(
                 Button::new("extract")
                     .icon(Icon::new(IconName::ArrowLeft))
-                    .label("Copy to PC")
+                    .label(t!("toolbar.copy_to_pc"))
                     .small()
                     .disabled(busy || self.selected.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1294,7 +1319,7 @@ impl PfiEditor {
             .child(
                 Button::new("delete")
                     .icon(Icon::new(IconName::Trash))
-                    .label("Delete")
+                    .label(t!("toolbar.delete"))
                     .small()
                     .disabled(busy || self.selected.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
@@ -1304,14 +1329,14 @@ impl PfiEditor {
                 Button::new("new-window")
                     .icon(Icon::new(IconName::Plus))
                     .small()
-                    .tooltip("New window (e.g. for another P/ECE)")
+                    .tooltip(t!("toolbar.new_window"))
                     .on_click(cx.listener(|this, _, _, cx| this.new_window(cx))),
             )
             .child(
                 Button::new("refresh")
                     .icon(Icon::new(IconName::RefreshCw))
                     .small()
-                    .tooltip("Refresh")
+                    .tooltip(t!("toolbar.refresh"))
                     .disabled(busy || !open)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
@@ -1339,11 +1364,11 @@ impl PfiEditor {
                         .trim_start_matches(r"\\?\")
                         .to_string()
                 }
-                _ => "Places".to_string(),
+                _ => t!("places.button").to_string(),
             },
         );
         #[cfg(not(windows))]
-        let (icon, label) = (IconName::FolderOpen, "Places".to_string());
+        let (icon, label) = (IconName::FolderOpen, t!("places.button").to_string());
         // An item that opens `dir` in the pane.
         let item = move |label: String, dir: PathBuf, checked: bool| {
             let this = this.clone();
@@ -1363,15 +1388,15 @@ impl PfiEditor {
             .dropdown_caret(true)
             .xsmall()
             .tooltip(if cfg!(windows) {
-                "Go to a folder or drive"
+                t!("places.tooltip_windows")
             } else {
-                "Go to a folder or volume"
+                t!("places.tooltip")
             })
             .dropdown_menu(move |mut menu, _, _| {
                 // Listed when the menu opens, so that a drive plugged in since is there.
                 for (label, dir) in backend::special_folders() {
                     let checked = current == dir;
-                    menu = menu.item(item(label.to_string(), dir, checked));
+                    menu = menu.item(item(label, dir, checked));
                 }
                 let volumes = backend::volumes();
                 if !volumes.is_empty() {
@@ -1413,7 +1438,7 @@ impl PfiEditor {
                         Button::new("pc-up")
                             .icon(Icon::new(IconName::ArrowUp))
                             .xsmall()
-                            .tooltip("Parent folder")
+                            .tooltip(t!("pc.parent_tooltip"))
                             .disabled(parent.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(p) = parent.clone() {
@@ -1513,8 +1538,8 @@ impl PfiEditor {
             )
             .context_menu(move |menu, _, _| {
                 menu.action_context(focus.clone())
-                    .menu("Parent Folder", Box::new(PcParentFolder))
-                    .menu("Refresh", Box::new(Refresh))
+                    .menu(t!("pc.menu_parent"), Box::new(PcParentFolder))
+                    .menu(t!("menu.refresh"), Box::new(Refresh))
             })
             .into_any_element()
     }
@@ -1537,7 +1562,7 @@ impl PfiEditor {
         let label: SharedString = if dragged.len() == 1 {
             entry.name.clone().into()
         } else {
-            format!("{} items", dragged.len()).into()
+            t!("drag.items", n = dragged.len()).into()
         };
         let is_dir = entry.is_dir;
         let path = entry.path.clone();
@@ -1642,40 +1667,42 @@ impl PfiEditor {
         let focus = self.pc_focus.clone();
         row.context_menu(move |menu, _, _| {
             menu.action_context(focus.clone())
-                .menu_with_disabled("Open", Box::new(OpenPcFolder), !(dirs == 1 && files == 0))
                 .menu_with_disabled(
-                    "Write to P/ECE",
+                    t!("pc.menu_open"),
+                    Box::new(OpenPcFolder),
+                    !(dirs == 1 && files == 0),
+                )
+                .menu_with_disabled(
+                    t!("pc.menu_write"),
                     Box::new(WritePcFiles),
                     !can_write || files + dirs == 0,
                 )
                 .menu_with_disabled(
-                    "Write to P/ECE As…",
+                    t!("pc.menu_write_as"),
                     Box::new(WritePcFileAs),
                     !can_write || files != 1 || dirs != 0,
                 )
-                .menu_with_disabled("Run on the P/ECE", Box::new(RunPcProgram), !can_run)
+                .menu_with_disabled(t!("pc.menu_run"), Box::new(RunPcProgram), !can_run)
                 .separator()
-                .menu_with_disabled("Parent Folder", Box::new(PcParentFolder), !has_parent)
-                .menu("Refresh", Box::new(Refresh))
+                .menu_with_disabled(t!("pc.menu_parent"), Box::new(PcParentFolder), !has_parent)
+                .menu(t!("menu.refresh"), Box::new(Refresh))
         })
         .into_any_element()
     }
 
     fn pffs_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let header = match &self.snapshot {
-            None => "Nothing open".to_string(),
-            Some(s) => format!(
-                "{} — BIOS {}, {} KiB flash",
-                s.description,
-                piece_core::SystemInfo::version_string(s.sysinfo.bios_ver),
-                s.sysinfo.flash_size() / 1024
-            ),
+            None => t!("pffs.nothing_open").to_string(),
+            Some(s) => t!(
+                "pffs.header",
+                source = s.description(),
+                bios = piece_core::SystemInfo::version_string(s.sysinfo.bios_ver),
+                kib = s.sysinfo.flash_size() / 1024
+            )
+            .to_string(),
         };
         let body: AnyElement = match &self.snapshot {
-            None => placeholder(
-                "Open a PFI image or connect a P/ECE. Files can then be dropped here.",
-                cx,
-            ),
+            None => placeholder(&t!("pffs.placeholder"), cx),
             Some(Snapshot {
                 pffs_error: Some(e), ..
             }) => placeholder(e, cx),
@@ -1780,7 +1807,7 @@ impl PfiEditor {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Accessing the P/ECE over USB. Do not disconnect it."),
+                            .child(t!("pffs.busy_note").to_string()),
                     ),
             )
     }
@@ -1801,7 +1828,7 @@ impl PfiEditor {
         let label: SharedString = if names.len() == 1 {
             names[0].clone().into()
         } else {
-            format!("{} files", names.len()).into()
+            t!("drag.files", n = names.len()).into()
         };
         let names_count = names.len();
         let icon: AnyElement = match &file.icon_bmp {
@@ -1860,7 +1887,7 @@ impl PfiEditor {
                     .child(
                         div()
                             .text_xs()
-                            .child(plural(sector_count(file.size as usize), "sector")),
+                            .child(count(sector_count(file.size as usize), Unit::Sector)),
                     ),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -1892,11 +1919,11 @@ impl PfiEditor {
                 let single = names_count == 1;
                 move |menu, _, _| {
                     menu.action_context(focus.clone())
-                        .menu("Copy to PC", Box::new(CopyToPc))
-                        .menu_with_disabled("Rename…", Box::new(RenameFile), !single)
-                        .menu("Delete…", Box::new(DeleteFiles))
+                        .menu(t!("menu.copy_to_pc"), Box::new(CopyToPc))
+                        .menu_with_disabled(t!("menu.rename"), Box::new(RenameFile), !single)
+                        .menu(t!("menu.delete"), Box::new(DeleteFiles))
                         .separator()
-                        .menu("Information…", Box::new(ShowInfo))
+                        .menu(t!("menu.information"), Box::new(ShowInfo))
                 }
             })
             .into_any_element()
@@ -1924,16 +1951,19 @@ impl PfiEditor {
                     div()
                         .id("sector-usage")
                         .text_color(limit_color(s.free_sectors))
-                        .child(format!(
-                            "{}/{} sectors free ({} KiB)",
-                            s.free_sectors,
-                            s.capacity_sectors,
-                            s.free_sectors * 4
-                        )),
+                        .child(
+                            t!(
+                                "usage.sectors",
+                                free = s.free_sectors,
+                                capacity = s.capacity_sectors,
+                                kib = s.free_sectors * 4
+                            )
+                            .to_string(),
+                        ),
                     div()
                         .id("entry-usage")
                         .text_color(limit_color(s.free_entries))
-                        .child(format!("{}/{MAX_DIR} entries free", s.free_entries)),
+                        .child(t!("usage.entries", free = s.free_entries, max = MAX_DIR).to_string()),
                 )
             });
         div()
@@ -1963,7 +1993,7 @@ impl PfiEditor {
 impl Render for PfiEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match &self.snapshot {
-            Some(s) => format!("pfiedit — {}", s.description),
+            Some(s) => format!("pfiedit — {}", s.description()),
             None => "pfiedit".into(),
         };
         window.set_window_title(&title);
@@ -2078,12 +2108,32 @@ fn file_icon(name: &str) -> IconName {
     }
 }
 
-fn plural(n: usize, unit: &str) -> String {
-    if n == 1 {
-        format!("1 {unit}")
-    } else {
-        format!("{n} {unit}s")
+/// What is counted, for [`count`].
+#[derive(Clone, Copy)]
+pub(crate) enum Unit {
+    File,
+    Sector,
+    Error,
+    Warning,
+    Notice,
+}
+
+/// "1 file", "3 files" and so on, in the current language (English has a singular, Japanese does not).
+pub(crate) fn count(n: usize, unit: Unit) -> String {
+    let one = n == 1;
+    match unit {
+        Unit::File if one => t!("count.file_one"),
+        Unit::File => t!("count.file_other", n = n),
+        Unit::Sector if one => t!("count.sector_one"),
+        Unit::Sector => t!("count.sector_other", n = n),
+        Unit::Error if one => t!("count.error_one"),
+        Unit::Error => t!("count.error_other", n = n),
+        Unit::Warning if one => t!("count.warning_one"),
+        Unit::Warning => t!("count.warning_other", n = n),
+        Unit::Notice if one => t!("count.notice_one"),
+        Unit::Notice => t!("count.notice_other", n = n),
     }
+    .into()
 }
 
 /// The result of a PFFS check.
@@ -2091,7 +2141,7 @@ fn show_problems(problems: Vec<Problem>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let theme = cx.theme();
         let body: AnyElement = if problems.is_empty() {
-            div().child("No problems found.").into_any_element()
+            div().child(t!("check.none").to_string()).into_any_element()
         } else {
             div()
                 .id("check-problems")
@@ -2115,23 +2165,16 @@ fn show_problems(problems: Vec<Problem>, window: &mut Window, cx: &mut App) {
         };
         let mut notes = Vec::new();
         if problems.iter().any(Problem::is_error) {
-            notes.push(
-                "Errors can make files unreadable or let a write damage other files. Copy the files you need to \
-                 the PC before writing.",
-            );
+            notes.push(t!("check.note_errors"));
         } else if problems.iter().any(|p| p.severity == Severity::Warning) {
-            notes.push("Warnings do not affect reading or writing files.");
+            notes.push(t!("check.note_warnings"));
         }
         if problems.iter().any(|p| p.severity == Severity::Notice) {
-            notes.push(
-                "Some applications need their files in consecutive sectors. PFFS > Defragment puts the files of a \
-                 PFI image in consecutive sectors; for a P/ECE, save its flash as a PFI image, defragment it and \
-                 write its PFFS back.",
-            );
+            notes.push(t!("check.note_notices"));
         }
         let note = notes.join(" ");
         dialog
-            .title("PFFS Check")
+            .title(t!("check.title"))
             .w(px(600.))
             .when(cfg!(feature = "screenshot"), |d| {
                 d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
@@ -2173,21 +2216,22 @@ pub(crate) async fn prompt_save_path<T: 'static>(
         match answer.await {
             Ok(Ok(path)) => return Ok(path),
             Ok(Err(e)) if first_error.is_none() => first_error = Some(format!("{e:#}")),
-            Ok(Err(e)) => return Err(format!("Error: the file dialog failed: {e:#}")),
-            Err(_) => return Err("Error: the file dialog was closed without an answer.".into()),
+            Ok(Err(e)) => return Err(t!("status.file_dialog_failed", error = format!("{e:#}")).into()),
+            Err(_) => return Err(t!("status.file_dialog_closed").into()),
         }
     }
-    Err(format!(
-        "Error: the file dialog failed: {}",
-        first_error.unwrap_or_default()
-    ))
+    Err(t!(
+        "status.file_dialog_failed",
+        error = first_error.unwrap_or_default()
+    )
+    .into())
 }
 
 /// The path chosen in a "Save" file dialog, or what to show when there is none.
 pub(crate) fn describe_save_answer(answer: SaveAnswer) -> (Option<PathBuf>, Option<String>) {
     match answer {
         Ok(Some(path)) => (Some(path), None),
-        Ok(None) => (None, Some("Cancelled.".into())),
+        Ok(None) => (None, Some(t!("status.cancelled").into())),
         Err(e) if e.is_empty() => (None, None),
         Err(e) => (None, Some(e)),
     }

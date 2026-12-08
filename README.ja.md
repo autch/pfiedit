@@ -53,12 +53,12 @@ OS のファイルマネージャから PC ペインにフォルダをドロッ�
 実機への変更がすぐに反映されるのと同じく、PFI イメージへの変更もすぐに保存されます。
 
 コマンドラインのそのほかの操作はメニューにあります。*PFFS* メニューには *Write File As…*（`put --as`）、
-*Rename…*（`mv`。F2 キーでも可）、*Delete…*（Delete キーでも可）、*Information…*（`info`）、*Check…*（`check`）、
+*Rename…*（`mv`。F2 キーでも可）、*Delete…*（Delete キーでも可）、*Properties…*（`info`）、*Check…*（`check`）、
 *Defragment*（`defrag`。PFI イメージのみ）、*Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
 最後にクリックしたペインがアクティブになり、見出しに下線が付きます。F2 と Delete キーは、PFFS ペインがアクティブなときだけ働きます。
 USB で実機にアクセスしている間は、PFFS ペインを薄く覆い、スピナーと作業の内容を表示します。
 
-*Device* メニューには *Run Program…*（`run`。PC ペインの `.srf` と `.elf` は右クリックの *Run on the P/ECE* でも可）、
+*Device* メニューには *Run SRF/ELF…*（`run`。PC ペインの `.srf` と `.elf` は右クリックの *Run on the P/ECE* でも可）、
 *Capture Screen…*（`capture`。画面を表示し、PNG で保存）、*Save Flash as PFI Image…*（`rip`）、
 *Write PFI Image to the P/ECE…*（`write-pfi`）があります。*File → New PFI Image from all.bin…*（`mkpfi`）は
 フラッシュのサイズを尋ね、all.bin に PFFS がなければ空の PFFS を作ります。
@@ -67,6 +67,11 @@ USB で実機にアクセスしている間は、PFFS ペインを薄く覆い�
 *Connect P/ECE* でどの USB の位置のものを使うかを尋ねます。*+* ボタンで別のウィンドウを開けるので、
 2 台目の P/ECE や、イメージと実機の間のコピーに使えます。あるウィンドウで開いている実機は、
 ほかのウィンドウでは選択肢に出ません。
+
+GUI は英語と日本語に対応しています。*View → Language*（日本語表示では *表示 → 言語*）で選ぶまでは OS の言語に従います。
+選ぶとすべてのウィンドウがその場で切り替わり、選んだ言語は設定ディレクトリ（Linux は `~/.config`、macOS は
+`~/Library/Application Support`、Windows は `%APPDATA%`）の `pfiedit/language` に保存されます。コマンドラインは英語だけです。
+`check` が挙げる問題など、下のライブラリから来るメッセージも英語のままです。
 
 ## コマンドライン
 
@@ -239,7 +244,11 @@ cargo test -p pfiedit-gui --features screenshot
 
 `PFIEDIT_SCREENSHOT_DIALOG` を付けると、スクリーンショットの前にダイアログを開きます。値は `write`（見本の計画つき）、
 `info`、`rename`、`check`、`capture`（見本の画面つき）、`busy`（実機にアクセス中の PFFS ペイン）、
-または右クリックのメニューの `pc-menu`、`pffs-menu` です。
+または右クリックのメニューの `pc-menu`、`pffs-menu` です。`switch-ja` は、英語で描いたウィンドウをメニューから日本語に
+切り替えます。スクリーンショットは英語で撮ります。`PFIEDIT_LANG=ja` を付けると日本語で撮ります。
+
+GUI の文言は `crates/pfiedit-gui/locales/*.yml` にあり、キーごとに英語と日本語の文を持ちます。
+[rust-i18n](https://crates.io/crates/rust-i18n) の `t!` で引きます。ソースで使うキーにどちらの文もあることをテストで確かめます。
 
 ### テスト
 

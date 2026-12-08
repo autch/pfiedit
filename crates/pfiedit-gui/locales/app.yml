@@ -1,0 +1,647 @@
+_version: 2
+
+# The main window (app.rs) and the menus (menus.rs).
+
+menu.file:
+  en: File
+  ja: ファイル
+menu.open_image:
+  en: Open PFI Image…
+  ja: PFI イメージを開く…
+menu.new_image:
+  en: New PFI Image from all.bin…
+  ja: all.bin から PFI イメージを作る…
+menu.close:
+  en: Close
+  ja: 閉じる
+menu.new_window:
+  en: New Window
+  ja: 新しいウインドウ
+menu.quit:
+  en: Exit
+  ja: 終了
+# macOS calls it Quit.
+menu.quit_macos:
+  en: Quit
+  ja: 終了
+menu.pffs:
+  en: PFFS
+  ja: PFFS
+menu.write_files:
+  en: Write Files…
+  ja: ファイルを書き込む…
+menu.write_file_as:
+  en: Write File As…
+  ja: 名前を付けて書き込む…
+menu.copy_to_pc:
+  en: Copy to PC
+  ja: PC へコピー
+menu.rename:
+  en: Rename…
+  ja: 名前の変更…
+menu.delete:
+  en: Delete…
+  ja: 削除…
+menu.information:
+  en: Properties…
+  ja: プロパティ…
+menu.check:
+  en: Check…
+  ja: 検査…
+menu.defragment:
+  en: Defragment
+  ja: デフラグ
+menu.format:
+  en: Format…
+  ja: フォーマット…
+menu.device:
+  en: Device
+  ja: デバイス
+menu.connect:
+  en: Connect…
+  ja: 接続…
+menu.run_program:
+  en: Run SRF/ELF…
+  ja: SRF/ELF を実行…
+menu.capture_screen:
+  en: Capture Screen…
+  ja: 画面キャプチャ…
+menu.save_flash:
+  en: Save Flash as PFI Image…
+  ja: フラッシュを PFI イメージに保存…
+menu.write_image:
+  en: Write PFI Image to the P/ECE…
+  ja: PFI イメージを P/ECE に書き込む…
+menu.view:
+  en: View
+  ja: 表示
+menu.refresh:
+  en: Refresh
+  ja: 最新の情報に更新
+menu.language:
+  en: Language
+  ja: 言語 (Language)
+menu.language_system:
+  en: Use System Setting
+  ja: システム設定を使用
+menu.help:
+  en: Help
+  ja: ヘルプ
+menu.about:
+  en: About pfiedit…
+  ja: pfiedit について…
+
+button.cancel:
+  en: Cancel
+  ja: キャンセル
+button.ok:
+  en: OK
+  ja: OK
+button.write:
+  en: Write
+  ja: 書き込む
+button.delete:
+  en: Delete
+  ja: 削除
+button.format:
+  en: Format
+  ja: フォーマット
+
+toolbar.open:
+  en: Open PFI…
+  ja: PFI を開く…
+toolbar.connect:
+  en: Connect P/ECE
+  ja: P/ECE に接続
+toolbar.close:
+  en: Close
+  ja: 閉じる
+toolbar.write:
+  en: Write…
+  ja: 書き込む…
+toolbar.copy_to_pc:
+  en: Copy to PC
+  ja: PC へコピー
+toolbar.delete:
+  en: Delete
+  ja: 削除
+toolbar.new_window:
+  en: New window (e.g. for another P/ECE)
+  ja: 新しいウインドウ（別の P/ECE 用など）
+toolbar.refresh:
+  en: Refresh
+  ja: 最新の情報に更新
+
+prompt.open_image:
+  en: Open PFI image
+  ja: PFI イメージを開く
+prompt.run:
+  en: Run on the P/ECE
+  ja: P/ECE で実行
+prompt.choose_all_bin:
+  en: Select all.bin
+  ja: all.bin を選ぶ
+prompt.write:
+  en: Write to P/ECE
+  ja: P/ECE に書き込む
+prompt.write_as:
+  en: Write to P/ECE as
+  ja: 名前を付けて P/ECE に書き込む
+
+status.start:
+  en: Open a PFI image or connect a P/ECE.
+  ja: PFI イメージを開くか、P/ECE に接続してください。
+status.ready:
+  en: Ready
+  ja: 準備完了
+status.error:
+  en: "Error: %{error}"
+  ja: "エラー: %{error}"
+status.opened:
+  en: Opened %{path}
+  ja: "%{path} を開きました"
+status.wait:
+  en: Wait until the current operation has finished.
+  ja: 現在の操作が終わるまで待ってください。
+status.open_first:
+  en: Open a PFI image or connect a P/ECE first.
+  ja: 先に PFI イメージを開くか、P/ECE に接続してください。
+status.no_pffs:
+  en: The PFFS is not available.
+  ja: PFFS を使えません。
+status.no_device:
+  en: No P/ECE found (check that it is connected via USB).
+  ja: P/ECE が見つかりません（USB 接続を確認してください）。
+status.all_devices_open:
+  en: Every connected P/ECE is already open in another window.
+  ja: つながっている P/ECE は、どれもほかのウインドウで開いています。
+status.connect_first:
+  en: Connect a P/ECE first.
+  ja: 先に P/ECE に接続してください。
+status.connect_first_menu:
+  en: Connect a P/ECE first (Device → Connect…).
+  ja: 先に P/ECE に接続してください（デバイス → 接続…）。
+status.in_dialog:
+  en: Working in a dialog…
+  ja: ダイアログで作業中…
+status.choose_save_image:
+  en: Select where to save the PFI image…
+  ja: PFI イメージの保存先を選んでください…
+status.select_program:
+  en: Select one program (.srf or .elf) to run.
+  ja: 実行するプログラム（.srf か .elf）を 1 つ選んでください。
+status.no_files:
+  en: No files to write.
+  ja: 書き込むファイルがありません。
+status.no_files_in:
+  en: No files in %{folders}.
+  ja: "%{folders} にはファイルがありません。"
+status.select_delete:
+  en: Select the files to delete first.
+  ja: 先に削除するファイルを選んでください。
+status.select_copy:
+  en: Select the files to copy first.
+  ja: 先にコピーするファイルを選んでください。
+status.select_rename:
+  en: Select one file to rename.
+  ja: 名前を変えるファイルを 1 つ選んでください。
+status.select_pc_write:
+  en: Select the PC files to write first.
+  ja: 先に書き込む PC のファイルを選んでください。
+status.select_pc_write_as:
+  en: Select one PC file to write under another name.
+  ja: 別の名前で書き込む PC のファイルを 1 つ選んでください。
+status.drop_folder_only:
+  en: Only a folder can be dropped here, to open it. To write files to the P/ECE, drop them onto the right pane.
+  ja: ここにドロップできるのはフォルダだけで、そのフォルダを開きます。P/ECE に書き込むファイルは右のペインにドロップしてください。
+status.drop_one_folder:
+  en: Drop a single folder here to open it.
+  ja: 開くフォルダを 1 つだけここにドロップしてください。
+status.format_emergency:
+  en: The PFFS cannot be formatted from the emergency kernel.
+  ja: 緊急カーネルからは PFFS をフォーマットできません。
+status.file_dialog_failed:
+  en: "Error: the file dialog failed: %{error}"
+  ja: "エラー: ファイルのダイアログが失敗しました: %{error}"
+status.file_dialog_closed:
+  en: "Error: the file dialog was closed without an answer."
+  ja: "エラー: ファイルのダイアログが答えなしで閉じられました。"
+status.cancelled:
+  en: Cancelled.
+  ja: キャンセルしました。
+
+error.nothing_open:
+  en: nothing is open
+  ja: 何も開いていません
+
+busy.opening:
+  en: Opening
+  ja: 開いています
+busy.connecting:
+  en: Connecting to the P/ECE at USB %{location}
+  ja: USB %{location} の P/ECE に接続しています
+busy.reading_flash:
+  en: Reading the flash
+  ja: フラッシュを読んでいます
+busy.reading_flash_progress:
+  en: Reading the flash… %{done} / %{total} KiB
+  ja: フラッシュを読んでいます… %{done} / %{total} KiB
+busy.transferring:
+  en: Transferring %{name}
+  ja: "%{name} を転送しています"
+busy.creating_image:
+  en: Creating the image
+  ja: イメージを作っています
+busy.reading:
+  en: Reading
+  ja: 読み込んでいます
+busy.closing:
+  en: Closing
+  ja: 閉じています
+busy.writing:
+  en: Writing
+  ja: 書き込んでいます
+busy.copying:
+  en: Copying to the PC
+  ja: PC へコピーしています
+busy.deleting:
+  en: Deleting
+  ja: 削除しています
+busy.renaming:
+  en: Renaming
+  ja: 名前を変えています
+busy.checking:
+  en: Checking the PFFS
+  ja: PFFS を検査しています
+busy.defragmenting:
+  en: Defragmenting the PFFS
+  ja: PFFS をデフラグしています
+busy.formatting:
+  en: Formatting
+  ja: フォーマットしています
+
+connect.detail:
+  en: P/ECEs are told apart by the USB port they are plugged into.
+  ja: P/ECE は、つないでいる USB ポートで区別します。
+connect.elsewhere:
+  en: " Already open in another window: %{list}."
+  ja: "ほかのウインドウで開いています: %{list}。"
+connect.which:
+  en: "%{n} P/ECEs are connected. Which one?"
+  ja: P/ECE が %{n} 台つながっています。どれを使いますか？
+
+new_image.title:
+  en: Flash size of the new image?
+  ja: 新しいイメージのフラッシュの容量は？
+new_image.detail:
+  en: 512 KiB is the flash of the P/ECE as sold; 2 MiB is for P/ECEs whose flash has been replaced with a larger one.
+  ja: 512 KiB は市販の P/ECE のフラッシュです。2 MiB はフラッシュ交換改造をした P/ECE 用です。
+new_image.open_it:
+  en: "; open it with “File → Open PFI Image…”"
+  ja: "。メニューの「ファイル → PFI イメージを開く…」で開いてください"
+
+about.what:
+  en: "An editor for the flash of the P/ECE: PFI images and devices connected via USB."
+  ja: P/ECE のフラッシュの編集ツールです。PFI イメージと、USB でつないだ実機を扱えます。
+about.license:
+  en: pfiedit is under the MIT License. Parts of it are derived from the P/ECE SDK (Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.) and are redistributed under the terms of AQUAPLUS; see LICENSE-PIECE-SDK.md for the files they are based on.
+  ja: pfiedit は MIT ライセンスです。一部は P/ECE SDK（Copyright (C) 2001-2003 AQUAPLUS Co., Ltd. / OeRSTED, Inc.）に由来し、アクアプラスの条件のもとで再配布しています。もとになったファイルは LICENSE-PIECE-SDK.md を見てください。
+
+write_folder.title:
+  en: Write %{files} to the P/ECE?
+  ja: "%{files}を P/ECE に書き込みますか？"
+write_folder.detail:
+  en: "From %{folders}: %{names}\n\nFiles in subfolders are not included. Files with the same name on the PFFS are replaced."
+  ja: "%{folders} から: %{names}\n\nサブフォルダの中のファイルは含みません。PFFS にある同じ名前のファイルは置き換えます。"
+list.and_more:
+  en: … and %{n} more
+  ja: …ほか %{n} 個
+list.separator:
+  en: ", "
+  ja: 、
+
+delete.title:
+  en: Delete %{files} from the PFFS?
+  ja: "PFFS から %{files}を削除しますか？"
+
+format.title:
+  en: Format the PFFS?
+  ja: PFFS をフォーマットしますか？
+format.detail:
+  en: "%{files} on %{source} WILL BE LOST. THIS CANNOT BE UNDONE."
+  ja: "%{source} の %{files}はすべて失われます。この操作は元に戻せません。"
+format.detail_unreadable:
+  en: The PFFS of %{source} is not readable now; it is made empty.
+  ja: "%{source} の PFFS は今は読めません。空の PFFS にします。"
+
+defrag.device_title:
+  en: Only a PFI image can be defragmented
+  ja: デフラグできるのは PFI イメージだけです
+defrag.device_detail:
+  en: "Defragmenting may rewrite most of the PFFS, which wears the flash of the P/ECE, and an interruption would damage the PFFS.\n\nTo defragment the files on the P/ECE, save its flash with “Device → Save Flash as PFI Image…”, open the image and select “PFFS → Defragment”, then write it back with “Device → Write PFI Image to the P/ECE…”, choosing only the PFFS. Only the sectors that differ are written."
+  ja: "デフラグは PFFS の大部分を書き直すことがあり、P/ECE のフラッシュを摩耗させます。途中で止まると PFFS が壊れます。\n\nP/ECE のファイルをデフラグするには、メニューの「デバイス → フラッシュを PFI イメージに保存…」で保存し、そのイメージを開いて「PFFS → デフラグ」を選び、「デバイス → PFI イメージを P/ECE に書き込む…」で PFFS だけを選んで書き戻してください。書き込まれるのは内容の違うセクタだけです。"
+
+info.image:
+  en: PFI image
+  ja: PFI イメージ
+info.image_value:
+  en: "%{name}\nin %{dir}"
+  ja: "%{name}\n場所: %{dir}"
+info.location:
+  en: USB location
+  ja: USB の位置
+info.flash:
+  en: Flash
+  ja: フラッシュ
+info.emergency:
+  en: (emergency kernel)
+  ja: （緊急カーネル）
+info.pffs_value:
+  en: "%{files} in %{size}\n%{free} of %{capacity} sectors free (%{kib} KiB)\n%{entries} of %{max_entries} directory entries free"
+  ja: "%{files}、%{size}\n空きセクタ %{free} / %{capacity}（%{kib} KiB）\n空きディレクトリエントリ %{entries} / %{max_entries}"
+
+check.title:
+  en: PFFS Check
+  ja: PFFS の検査
+check.none:
+  en: No problems found.
+  ja: 問題は見つかりませんでした。
+check.status_none:
+  en: "Check: no problems found"
+  ja: "検査: 問題なし"
+check.status:
+  en: "Check: %{found}"
+  ja: "検査: %{found}"
+check.note_errors:
+  en: Errors can make files unreadable or let a write damage other files. Copy the files you need to the PC before writing.
+  ja: エラーがあると、ファイルが読めなくなったり、書き込みでほかのファイルを壊したりすることがあります。書き込む前に、必要なファイルを PC へコピーしてください。
+check.note_warnings:
+  en: Warnings do not affect reading or writing files.
+  ja: 警告は、ファイルの読み書きには影響しません。
+check.note_notices:
+  en: Some applications need their files in consecutive sectors. “PFFS → Defragment” puts the files of a PFI image in consecutive sectors; for a P/ECE, save its flash as a PFI image, defragment it and write its PFFS back.
+  ja: アプリによっては、ファイルが連続したセクタにある必要があります。メニューの「PFFS → デフラグ」で PFI イメージのファイルを連続したセクタに置き直せます。P/ECE の場合は、フラッシュを PFI イメージに保存してデフラグし、その PFFS を書き戻してください。
+
+count.file_one:
+  en: 1 file
+  ja: 1 個のファイル
+count.file_other:
+  en: "%{n} files"
+  ja: "%{n} 個のファイル"
+count.sector_one:
+  en: 1 sector
+  ja: 1 セクタ
+count.sector_other:
+  en: "%{n} sectors"
+  ja: "%{n} セクタ"
+count.error_one:
+  en: 1 error
+  ja: エラー 1 件
+count.error_other:
+  en: "%{n} errors"
+  ja: エラー %{n} 件
+count.warning_one:
+  en: 1 warning
+  ja: 警告 1 件
+count.warning_other:
+  en: "%{n} warnings"
+  ja: 警告 %{n} 件
+count.notice_one:
+  en: 1 notice
+  ja: お知らせ 1 件
+count.notice_other:
+  en: "%{n} notices"
+  ja: お知らせ %{n} 件
+
+places.button:
+  en: Places
+  ja: 場所
+places.tooltip:
+  en: Go to a folder or volume
+  ja: フォルダやボリュームへ移動
+places.tooltip_windows:
+  en: Go to a folder or drive
+  ja: フォルダやドライブへ移動
+
+pc.parent_tooltip:
+  en: Parent folder
+  ja: 親フォルダ
+pc.menu_parent:
+  en: Parent Folder
+  ja: 親フォルダへ
+pc.menu_open:
+  en: Open
+  ja: 開く
+pc.menu_write:
+  en: Write to P/ECE
+  ja: P/ECE に書き込む
+pc.menu_write_as:
+  en: Write to P/ECE As…
+  ja: 名前を付けて P/ECE に書き込む…
+pc.menu_run:
+  en: Run on the P/ECE
+  ja: P/ECE で実行
+
+drag.items:
+  en: "%{n} items"
+  ja: "%{n} 個の項目"
+drag.files:
+  en: "%{n} files"
+  ja: "%{n} 個のファイル"
+
+pffs.nothing_open:
+  en: Nothing open
+  ja: 何も開いていません
+pffs.header:
+  en: "%{source} — BIOS %{bios}, %{kib} KiB flash"
+  ja: "%{source} — BIOS %{bios}、フラッシュ %{kib} KiB"
+pffs.placeholder:
+  en: Open a PFI image or connect a P/ECE. Files can then be dropped here.
+  ja: PFI イメージを開くか、P/ECE に接続してください。そのあと、ここにファイルをドロップできます。
+pffs.busy_note:
+  en: Accessing the P/ECE over USB. Do not unplug the USB cable.
+  ja: USB で P/ECE にアクセスしています。USB 接続を抜かないでください。
+
+usage.sectors:
+  en: "%{free}/%{capacity} sectors free (%{kib} KiB)"
+  ja: 空きセクタ %{free}/%{capacity}（%{kib} KiB）
+usage.entries:
+  en: "%{free}/%{max} entries free"
+  ja: 空きエントリ %{free}/%{max}
+
+# The name dialog (name_dialog.rs).
+
+name.title_rename:
+  en: Rename %{old}
+  ja: "%{old} の名前の変更"
+name.title_write_as:
+  en: Write %{host} As
+  ja: "%{host} を名前を付けて書き込む"
+name.label:
+  en: "Name on the PFFS:"
+  ja: "PFFS での名前:"
+name.rename:
+  en: Rename
+  ja: 名前の変更
+name.rule:
+  en: "%{why}. Names are up to 8 characters, a dot and up to 3 characters."
+  ja: "%{why}。名前は 8 文字までと、ドット、3 文字までの拡張子です。"
+name.empty_base:
+  en: The name is empty
+  ja: 名前が空です
+name.base_too_long:
+  en: The base name must be at most 8 characters
+  ja: ドットの前は 8 文字までです
+name.empty_ext:
+  en: The extension is empty
+  ja: 拡張子が空です
+name.ext_too_long:
+  en: The extension must be at most 3 characters
+  ja: 拡張子は 3 文字までです
+name.bad_char:
+  en: Only lowercase letters, digits and '_' are allowed
+  ja: 使えるのは英小文字、数字、「_」だけです
+name.exists:
+  en: A file named %{name} already exists.
+  ja: "%{name} という名前のファイルは既にあります。"
+name.replaced:
+  en: The existing %{name} will be replaced.
+  ja: 今ある %{name} を置き換えます。
+
+# The capture dialog (capture_dialog.rs).
+
+capture.title:
+  en: Capture Screen
+  ja: 画面のキャプチャ
+capture.captured:
+  en: Captured.
+  ja: キャプチャしました。
+capture.capturing:
+  en: Capturing…
+  ja: キャプチャしています…
+capture.busy:
+  en: Another operation is running; try again when it has finished.
+  ja: ほかの操作をしています。終わってからもう一度試してください。
+capture.saved:
+  en: Saved %{path}
+  ja: "%{path} を保存しました"
+capture.again:
+  en: Capture Again
+  ja: もう一度キャプチャ
+capture.save:
+  en: Save PNG…
+  ja: PNG で保存…
+
+# The dialog to write a PFI image to the P/ECE (write_dialog.rs).
+
+write.title:
+  en: Write PFI Image to the P/ECE
+  ja: PFI イメージを P/ECE に書き込む
+write.choose:
+  en: Select a PFI image to write.
+  ja: 書き込む PFI イメージを選んでください。
+write.prompt:
+  en: Select the PFI image to write
+  ja: 書き込む PFI イメージを選ぶ
+write.reading:
+  en: Reading the flash of the P/ECE to compare it with the image…
+  ja: イメージと比べるため、フラッシュ領域を読み込んでいます…
+write.log_image:
+  en: "Image: %{path}"
+  ja: "イメージ: %{path}"
+write.log_plan_image:
+  en: "  image:  %{info}"
+  ja: "  イメージ: %{info}"
+write.log_plan_device:
+  en: "  device: %{info}"
+  ja: "  実機: %{info}"
+write.log_plan_system:
+  en: "  system area: %{text}"
+  ja: "  システム領域: %{text}"
+write.log_plan_pffs:
+  en: "  PFFS: %{text}"
+  ja: "  PFFS: %{text}"
+write.choose_parts:
+  en: Select what to write, then click Write.
+  ja: 書き込むものを選んで、「書き込む」を押してください。
+write.cannot:
+  en: The image cannot be written.
+  ja: このイメージは書き込めません。
+write.confirm_title:
+  en: Write the PFI image to the P/ECE?
+  ja: PFI イメージを P/ECE に書き込みますか？
+write.confirm_intro:
+  en: "pfiedit will write to the P/ECE:"
+  ja: "pfiedit は P/ECE に次のものを書き込みます:"
+write.confirm_system:
+  en: The system area (kernel and fonts)
+  ja: システム領域（カーネルとフォント）
+write.confirm_system_forced:
+  en: The whole system area (kernel and fonts), although it is the same
+  ja: システム領域（カーネルとフォント）を丸ごと。内容が同じでも書き込みます
+write.confirm_pffs:
+  en: "The PFFS: EVERY FILE ON THE P/ECE IS REPLACED"
+  ja: "PFFS: P/ECE のファイルはすべて置き換わります"
+write.confirm_pffs_forced:
+  en: "The PFFS, erasing and writing every sector although it is the same: EVERY FILE ON THE P/ECE IS REPLACED"
+  ja: "PFFS。内容が同じでも、すべてのセクタを消去して書き込みます: P/ECE のファイルはすべて置き換わります"
+write.confirm_note:
+  en: Do not unplug the USB cable or reset the P/ECE until pfiedit reports that it is done. THIS CANNOT BE CANCELLED OR UNDONE.
+  ja: pfiedit が終わったと知らせるまで、USB 接続を抜いたり P/ECE をリセットしたりしないでください。この操作は途中で取り消すことも、元に戻すこともできません。
+write.started:
+  en: Writing started
+  ja: 書き込みを始めました
+write.writing:
+  en: Writing…
+  ja: 書き込んでいます…
+write.log_done:
+  en: "Done: %{message}"
+  ja: "完了: %{message}"
+write.done:
+  en: Done. The dialog can be closed.
+  ja: 完了しました。ダイアログを閉じて構いません。
+write.failed:
+  en: Writing failed; see the log.
+  ja: 書き込みに失敗しました。ログを見てください。
+write.system_same:
+  en: same as the device, nothing to write
+  ja: 実機と同じなので、書き込むものはありません
+write.system_differs:
+  en: "%{start}-%{end} differs (%{sectors} sectors, rewritten by ku)"
+  ja: "%{start}-%{end} が違います（%{sectors} セクタ、ku が書き直します）"
+write.pffs_same:
+  en: same as the device (%{total} sectors), nothing to write
+  ja: 実機と同じ（%{total} セクタ）なので、書き込むものはありません
+write.pffs_differs:
+  en: "%{differ} of %{total} sectors differ; every file is replaced"
+  ja: "%{total} セクタのうち %{differ} セクタが違います。ファイルはすべて置き換わります"
+write.part_cannot:
+  en: "cannot be written: %{error}"
+  ja: "書き込めません: %{error}"
+write.none:
+  en: (none)
+  ja: （なし）
+write.device:
+  en: Device
+  ja: 実機
+write.image:
+  en: Image
+  ja: イメージ
+write.choose_button:
+  en: Browse…
+  ja: 選択…
+write.part_system:
+  en: "System area (kernel and fonts): %{text}"
+  ja: "システム領域（カーネルとフォント）: %{text}"
+write.part_pffs:
+  en: "PFFS (files): %{text}"
+  ja: "PFFS（ファイル）: %{text}"
+write.force_system:
+  en: "Write anyway: send the whole system area to ku"
+  ja: "それでも書き込む: システム領域を丸ごと ku に送る"
+write.force_pffs:
+  en: "Write anyway: erase and write every sector of the PFFS"
+  ja: "それでも書き込む: PFFS のすべてのセクタを消去して書き込む"
+write.note:
+  en: "The PFFS is written first. The system area is written by ku: press A on the P/ECE when its screen asks; the P/ECE restarts when the kernel has been written and pfiedit reads it back to verify it. The emergency kernel in the first two sectors is never written."
+  ja: 先に PFFS を書き込みます。システム領域は ku が書き込みます。P/ECE の画面上で求められたら A ボタンを押してください。カーネルを書き込むと P/ECE は再起動し、pfiedit が読み戻して検証します。先頭 2 セクタの緊急カーネルは決して書き込みません。

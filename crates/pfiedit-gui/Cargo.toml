@@ -24,6 +24,10 @@ gpui-kit.workspace = true
 png.workspace = true
 # The home and special folders (Downloads and so on) for the PC pane.
 dirs = "6.0.0"
+# The texts of the GUI in English and Japanese (the same crate gpui-component uses for its own texts).
+rust-i18n = "4.2.4"
+# The language of the OS, the default language of the GUI.
+sys-locale = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

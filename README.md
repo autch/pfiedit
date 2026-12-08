@@ -53,12 +53,12 @@ writes the files directly in it (not those in subfolders), after asking.
 Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
 
 The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
-*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`),
+*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Properties…* (`info`), *Check…* (`check`),
 *Defragment* (`defrag`, PFI images only) and *Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
 is active (its header is underlined); F2 and Delete work only while the PFFS pane is active. While the
 device is being accessed over USB, the PFFS pane is dimmed and shows a spinner with what is going on.
 
-*Device* has *Run Program…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
+*Device* has *Run SRF/ELF…* (`run`; a `.srf` or `.elf` in the PC pane also has *Run on the P/ECE* in its right
 click menu), *Capture Screen…* (`capture`; shows the screen and saves it as a PNG), *Save Flash as PFI Image…*
 (`rip`) and *Write PFI Image to the P/ECE…* (`write-pfi`). *File → New PFI Image from all.bin…* (`mkpfi`)
 asks for the flash size and gives an image without a PFFS an empty one.
@@ -66,6 +66,12 @@ asks for the flash size and gives an image without a PFFS an empty one.
 Each window works on one PFI image or device. With several P/ECEs connected, *Connect P/ECE* asks which
 USB location to use, and the *+* button opens another window, e.g. for a second P/ECE or to copy between an
 image and a device. A device open in one window is not offered in the others.
+
+The GUI is in English or Japanese. It follows the language of the OS until another one is chosen in
+*View → Language*; the windows change to it at once, and the choice is kept in `pfiedit/language` under the
+configuration directory (`~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on
+Windows). The command line is in English only. Messages from the underlying libraries, such as the problems
+`check` lists, stay in English too.
 
 ## Command line
 
@@ -243,7 +249,12 @@ cargo test -p pfiedit-gui --features screenshot
 
 `PFIEDIT_SCREENSHOT_DIALOG` opens a dialog before the screenshot: `write` (with a made-up plan), `info`,
 `rename`, `check`, `capture` (with a made-up screen) or `busy` (the PFFS pane while the device is busy), or
-the menu of a right click: `pc-menu` or `pffs-menu`.
+the menu of a right click: `pc-menu` or `pffs-menu`; `switch-ja` draws the window in English and then switches
+it to Japanese from the menu. Screenshots are in English; `PFIEDIT_LANG=ja` takes them in Japanese.
+
+The texts of the GUI are in `crates/pfiedit-gui/locales/*.yml`, each key with its English and Japanese text,
+and are looked up with `t!` of [rust-i18n](https://crates.io/crates/rust-i18n). A test checks that every key
+used in the sources has both.
 
 ### Tests
 

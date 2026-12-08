@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod backend;
 mod capture_dialog;
+mod i18n;
 mod menus;
 mod name_dialog;
 #[cfg(feature = "screenshot")]
@@ -18,6 +19,8 @@ mod write_dialog;
 use std::path::PathBuf;
 
 use gpui_kit::*;
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 use app::{PfiEditor, StartOptions};
 
@@ -82,6 +85,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            i18n::init(cx);
             menus::install(cx);
             let start = args.start.clone();
             gpui_kit::open_window(
