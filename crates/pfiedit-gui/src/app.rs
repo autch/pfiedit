@@ -19,15 +19,16 @@ use gpui_kit::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use piece_core::{MAX_DIR, Problem, sector_count};
+use piece_core::{MAX_DIR, Problem, Severity, sector_count};
 use piece_usb::DeviceEntry;
 
 use crate::backend::{self, FileRow, PcEntry, Report, Shared, Snapshot, Source};
 use crate::capture_dialog::CaptureDialog;
 use crate::menus::{
-    About, CaptureScreen, CheckPffs, CloseSource, Connect, CopyToPc, DeleteFiles, FormatPffs, NewImage,
-    NewWindow, OpenImage, OpenPcFolder, PcParentFolder, Refresh, RenameFile, RunPcProgram, RunProgram,
-    SaveFlashAsPfi, ShowInfo, WriteFileAs, WriteFiles, WriteImageToDevice, WritePcFileAs, WritePcFiles,
+    About, CaptureScreen, CheckPffs, CloseSource, Connect, CopyToPc, DefragPffs, DeleteFiles, FormatPffs,
+    NewImage, NewWindow, OpenImage, OpenPcFolder, PcParentFolder, Refresh, RenameFile, RunPcProgram,
+    RunProgram, SaveFlashAsPfi, ShowInfo, WriteFileAs, WriteFiles, WriteImageToDevice, WritePcFileAs,
+    WritePcFiles,
 };
 use crate::name_dialog::{NameDialog, NamePurpose};
 use crate::write_dialog::WriteImageDialog;
@@ -1083,15 +1084,40 @@ impl PfiEditor {
             cx,
             backend::check,
             |this, problems, window, cx| {
-                let errors = problems.iter().filter(|p| p.is_error()).count();
-                this.status = match (errors, problems.len()) {
-                    (_, 0) => "Check: no problems found".into(),
-                    (0, n) => format!("Check: {}", plural(n, "warning")).into(),
-                    (e, n) => format!("Check: {}, {}", plural(e, "error"), plural(n - e, "warning")).into(),
+                let count = |s| problems.iter().filter(|p| p.severity == s).count();
+                let found: Vec<String> = [
+                    (count(Severity::Error), "error"),
+                    (count(Severity::Warning), "warning"),
+                    (count(Severity::Notice), "notice"),
+                ]
+                .into_iter()
+                .filter(|&(n, _)| n > 0)
+                .map(|(n, unit)| plural(n, unit))
+                .collect();
+                this.status = if found.is_empty() {
+                    "Check: no problems found".into()
+                } else {
+                    format!("Check: {}", found.join(", ")).into()
                 };
                 show_problems(problems, window, cx);
             },
         );
+    }
+
+    /// Defragment the PFFS of a PFI image. A device is refused with what to do instead.
+    fn defrag_pffs(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit(cx) {
+            return;
+        }
+        if self.snapshot.as_ref().is_some_and(|s| s.is_device) {
+            self.status = backend::DEFRAG_ON_DEVICE.into();
+            cx.notify();
+            return;
+        }
+        self.run("Defragmenting the PFFS", cx, |slot| {
+            let src = slot.as_mut().ok_or_else(|| anyhow::anyhow!("nothing is open"))?;
+            backend::defrag(src).map(Some)
+        });
     }
 
     /// Format the PFFS after asking.
@@ -1956,6 +1982,7 @@ impl Render for PfiEditor {
             .on_action(cx.listener(|this, _: &DeleteFiles, window, cx| this.delete_selected(window, cx)))
             .on_action(cx.listener(|this, _: &ShowInfo, window, cx| this.show_info(window, cx)))
             .on_action(cx.listener(|this, _: &CheckPffs, window, cx| this.check_pffs(window, cx)))
+            .on_action(cx.listener(|this, _: &DefragPffs, _, cx| this.defrag_pffs(cx)))
             .on_action(cx.listener(|this, _: &FormatPffs, window, cx| this.format_pffs(window, cx)))
             .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
             .on_action(cx.listener(|this, _: &NewImage, window, cx| this.new_image(window, cx)))
@@ -2068,19 +2095,32 @@ fn show_problems(problems: Vec<Problem>, window: &mut Window, cx: &mut App) {
                 .text_xs()
                 .children(problems.iter().map(|p| {
                     div()
-                        .text_color(if p.is_error() { theme.danger } else { theme.warning })
+                        .text_color(match p.severity {
+                            Severity::Error => theme.danger,
+                            Severity::Warning => theme.warning,
+                            Severity::Notice => theme.muted_foreground,
+                        })
                         .child(p.to_string())
                 }))
                 .into_any_element()
         };
-        let note = if problems.iter().any(Problem::is_error) {
-            "Errors can make files unreadable or let a write damage other files. Copy the files you need to \
-             the PC before writing."
-        } else if problems.is_empty() {
-            ""
-        } else {
-            "Warnings do not affect reading or writing files."
-        };
+        let mut notes = Vec::new();
+        if problems.iter().any(Problem::is_error) {
+            notes.push(
+                "Errors can make files unreadable or let a write damage other files. Copy the files you need to \
+                 the PC before writing.",
+            );
+        } else if problems.iter().any(|p| p.severity == Severity::Warning) {
+            notes.push("Warnings do not affect reading or writing files.");
+        }
+        if problems.iter().any(|p| p.severity == Severity::Notice) {
+            notes.push(
+                "Some applications need their files in consecutive sectors. PFFS > Defragment puts the files of a \
+                 PFI image in consecutive sectors; for a P/ECE, save its flash as a PFI image, defragment it and \
+                 write its PFFS back.",
+            );
+        }
+        let note = notes.join(" ");
         dialog
             .title("PFFS Check")
             .w(px(600.))

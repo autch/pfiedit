@@ -264,6 +264,39 @@ async fn checking_shows_the_result(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn defragmenting_puts_files_in_consecutive_sectors(cx: &mut TestAppContext) {
+    let (image, pc) = fixture("defrag");
+    // Fill the PFFS with one-sector files, free two sectors apart and write a file that has to be spread.
+    let mut pffs = Pffs::open(PfiImage::load(&image).unwrap()).unwrap();
+    pffs.delete_file("on_pece.dat").unwrap();
+    let n = pffs.free_sectors();
+    pffs.batch(|b| (0..n).try_for_each(|i| b.write_file(&format!("f{i}"), &[1])))
+        .unwrap();
+    pffs.batch(|b| {
+        b.delete_file("f0")?;
+        b.delete_file("f2")?;
+        b.write_file("spread", &[2; 5000])
+    })
+    .unwrap();
+    assert_eq!(pffs.check().len(), 1);
+    pffs.into_inner().save(&image).unwrap();
+
+    let (handle, view) = open(cx, &image, &pc);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(crate::menus::DefragPffs), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
+        view.read(cx).status_text().starts_with("Defragmented")
+    })
+    .await;
+    let mut pffs = Pffs::open(PfiImage::load(&image).unwrap()).unwrap();
+    assert!(pffs.check().is_empty());
+    assert_eq!(pffs.read_file("spread").unwrap(), vec![2; 5000]);
+}
+
+#[gpui_kit::test]
 async fn the_pc_context_menu_writes_the_file(cx: &mut TestAppContext) {
     let (image, pc) = fixture("pcmenu");
     let (handle, _) = open(cx, &image, &pc);

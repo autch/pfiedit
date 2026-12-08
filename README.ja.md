@@ -54,7 +54,7 @@ OS のファイルマネージャから PC ペインにフォルダをドロッ�
 
 コマンドラインのそのほかの操作はメニューにあります。*PFFS* メニューには *Write File As…*（`put --as`）、
 *Rename…*（`mv`。F2 キーでも可）、*Delete…*（Delete キーでも可）、*Information…*（`info`）、*Check…*（`check`）、
-*Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
+*Defragment*（`defrag`。PFI イメージのみ）、*Format…*（`format`）があります。前半の項目は、ファイルを右クリックしたときのメニューにもあります。
 最後にクリックしたペインがアクティブになり、見出しに下線が付きます。F2 と Delete キーは、PFFS ペインがアクティブなときだけ働きます。
 USB で実機にアクセスしている間は、PFFS ペインを薄く覆い、スピナーと作業の内容を表示します。
 
@@ -78,6 +78,7 @@ pfiedit -i piece.pfi put @files.txt     # 任意の名前のリストファイ�
 pfiedit -i piece.pfi get game.sav -o .  # PC へ取り出し
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # 整合性の検査
+pfiedit -i piece.pfi defrag             # 全ファイルを連続したセクタに置き直す（PFI イメージのみ）
 pfiedit mkpfi all.bin piece.pfi --size 2m
 pfiedit ls                              # -i を省略すると USB で接続した実機が対象
 pfiedit rip piece.pfi                   # 実機のフラッシュを PFI に吸い出す
@@ -142,6 +143,32 @@ PFFS のディレクトリエントリは 96 個しかありません。特に 2
 P/ECE のフラッシュの書き換え耐性はセクタあたり約 10 万回なので、pfiedit は消去をできるだけ減らします。
 内容が同じセクタは書き直さず、1 回の操作の変更はまとめて書きます。コマンドライン版は操作のたびに、
 消去・書き込みしたセクタ数を表示します。
+
+## 連続したセクタとデフラグ
+
+P/ECE のファイル API にはストリームの考え方がありません。アプリはセクタ番号を指定してファイルを読み書きするか、
+セクタへのポインタを得て直接読みます。そのため、ファイルが連続したセクタに置かれていることを前提にするアプリが
+あります。一方、PFFS はこれを保証しません。カーネルは空きセクタを番号の小さい順に 1 つずつ取るので、
+空きが飛び飛びになると、新しく書いたファイルも飛び飛びになります。
+
+- pfiedit はファイルを書くとき、長さの足りる連続した空きセクタを探します（長いファイルのために長い空きを残すよう、
+  入るもののうちいちばん短い空きを選びます）。見つからないときだけ、空きセクタに分けて書きます。
+  書くセクタの数は今までと変わりません。
+- `check`（GUI では *Check…*）は、連続したセクタにないファイルを notice として知らせます。
+- `defrag`（GUI では *PFFS → Defragment*）は、**PFI イメージ**の全ファイルを連続したセクタに置き、
+  並び順を保ったまま PFFS の先頭から詰めます。空きセクタは最後に 1 つながりになります。
+  すでに正しい位置にあるファイルには触れません。
+
+実機には `defrag` を使えません。PFFS の大部分を書き直すことがあってフラッシュを摩耗させるうえ、途中で止まると
+PFFS が壊れるためです。P/ECE のファイルをデフラグしたいときは、PFI イメージを経由します。
+
+```sh
+pfiedit rip piece.pfi                   # フラッシュを保存（GUI では Device → Save Flash as PFI Image…）
+pfiedit -i piece.pfi defrag
+pfiedit write-pfi piece.pfi --pffs-only # PFFS を書き戻す（Device → Write PFI Image to the P/ECE…）
+```
+
+`write-pfi` は内容が同じセクタを飛ばすので、消去されるのは位置の変わったセクタだけです。
 
 ## 開発者向け
 

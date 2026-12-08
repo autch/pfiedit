@@ -53,8 +53,8 @@ writes the files directly in it (not those in subfolders), after asking.
 Changes to a PFI image are saved immediately, just as they are applied immediately to a device.
 
 The other operations of the command line are in the menus. *PFFS* has *Write File As…* (`put --as`),
-*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`) and
-*Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
+*Rename…* (`mv`, also F2), *Delete…* (also the Delete key), *Information…* (`info`), *Check…* (`check`),
+*Defragment* (`defrag`, PFI images only) and *Format…* (`format`); the first ones are also in the menu of a right click on a file. The pane clicked last
 is active (its header is underlined); F2 and Delete work only while the PFFS pane is active. While the
 device is being accessed over USB, the PFFS pane is dimmed and shows a spinner with what is going on.
 
@@ -77,6 +77,7 @@ pfiedit -i piece.pfi put @files.txt     # the same with a list file of any name
 pfiedit -i piece.pfi get game.sav -o .  # copy to the PC
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # consistency check
+pfiedit -i piece.pfi defrag             # put every file in consecutive sectors (PFI images only)
 pfiedit mkpfi all.bin piece.pfi --size 2m
 pfiedit ls                              # without -i, the device connected via USB is used
 pfiedit rip piece.pfi                   # dump the device's flash into a PFI image
@@ -143,6 +144,32 @@ anything is written.
 The flash of the P/ECE endures about 100,000 erase cycles per sector, so pfiedit erases as little as it can:
 sectors that are already the same are not rewritten, and the changes of one operation are written together.
 The command line reports how many sectors were erased and programmed after each operation.
+
+## Consecutive sectors and defragmenting
+
+The file API of the P/ECE has no streams: an application reads and writes a file by sector number, or gets
+a pointer to a sector and reads it directly. Some applications therefore need their files in consecutive
+sectors. The PFFS does not guarantee this: the kernel takes the free sectors from the lowest number up, one
+by one, so once the free space is scattered, new files are scattered too.
+
+- When pfiedit writes a file, it looks for a run of free consecutive sectors that is long enough (the
+  shortest one that fits, so that long runs stay for long files). Only when there is none is the file spread
+  over the free sectors. This writes no more sectors than before.
+- `check` (*Check…* in the GUI) lists the files that are not in consecutive sectors as notices.
+- `defrag` (*PFFS → Defragment* in the GUI) puts every file of a **PFI image** in consecutive sectors and
+  packs the files from the start of the PFFS, keeping their order, so that the free sectors form one run at
+  the end. Files that are already in place are not touched.
+
+`defrag` does not work on a device: it may rewrite most of the PFFS, which wears the flash, and an
+interruption would damage the PFFS. To defragment the files on a P/ECE, go through a PFI image:
+
+```sh
+pfiedit rip piece.pfi                   # save the flash (Device → Save Flash as PFI Image… in the GUI)
+pfiedit -i piece.pfi defrag
+pfiedit write-pfi piece.pfi --pffs-only # write the PFFS back (Device → Write PFI Image to the P/ECE…)
+```
+
+`write-pfi` skips the sectors that are already the same, so only the sectors that moved are erased.
 
 ## For developers
 

@@ -642,6 +642,32 @@ pub fn check(src: &mut Source) -> Result<Vec<piece_core::Problem>> {
     Ok(Pffs::open(src.flash())?.check())
 }
 
+/// Defragment the PFFS of a PFI image. A device is refused: see [`piece_core::defragment`].
+pub fn defrag(src: &mut Source) -> Result<Report> {
+    let Source::Image { pfi, .. } = src else {
+        bail!("{DEFRAG_ON_DEVICE}");
+    };
+    let r = piece_core::defragment(pfi)?;
+    src.save()?;
+    let message = if r.files_moved == 0 {
+        format!("Already defragmented ({} sectors free)", r.free_sectors)
+    } else {
+        format!(
+            "Defragmented: {} files moved, {} of them were not in consecutive sectors ({} sectors free)",
+            r.files_moved, r.files_fragmented, r.free_sectors
+        )
+    };
+    Ok(Report {
+        message,
+        wear: WearStats::default(),
+    })
+}
+
+/// Why a device is not defragmented, and what to do instead.
+pub const DEFRAG_ON_DEVICE: &str = "Only a PFI image can be defragmented, to spare the flash of the P/ECE. Save the \
+     flash as a PFI image, defragment the image and write its PFFS back with Write PFI Image to the P/ECE: only the \
+     sectors that differ are written.";
+
 /// Format the PFFS: every file is lost.
 pub fn format(src: &mut Source) -> Result<Report> {
     if src.flash().sysinfo().is_emergency_kernel() {

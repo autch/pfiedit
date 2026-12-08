@@ -27,6 +27,7 @@ actions!(
         DeleteFiles,
         ShowInfo,
         CheckPffs,
+        DefragPffs,
         FormatPffs,
         About,
         // The menu of a right click in the PC pane.
@@ -58,6 +59,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Information…", ShowInfo),
             MenuItem::action("Check…", CheckPffs),
+            MenuItem::action("Defragment", DefragPffs),
             MenuItem::action("Format…", FormatPffs),
         ]),
         Menu::new("Device").items([

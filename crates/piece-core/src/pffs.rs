@@ -184,6 +184,9 @@ pub enum Severity {
     Warning,
     /// An inconsistency that makes a file unreadable, or could let a write damage other files.
     Error,
+    /// Not an inconsistency, but something that matters to some applications: a file whose sectors are not
+    /// consecutive. Applications that read a file through a pointer to its first sector need consecutive sectors.
+    Notice,
 }
 
 /// A problem found by [`Pffs::check`].
@@ -206,6 +209,12 @@ impl Problem {
             message,
         }
     }
+    fn notice(message: String) -> Self {
+        Problem {
+            severity: Severity::Notice,
+            message,
+        }
+    }
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
     }
@@ -216,6 +225,7 @@ impl std::fmt::Display for Problem {
         let tag = match self.severity {
             Severity::Warning => "warning",
             Severity::Error => "error",
+            Severity::Notice => "notice",
         };
         write!(f, "{tag}: {}", self.message)
     }
@@ -675,6 +685,13 @@ impl<F: Flash> Pffs<F> {
                             None => owner[s as usize] = Some(i),
                         }
                     }
+                    let parts = fragments(&chain);
+                    if parts > 1 {
+                        problems.push(Problem::notice(format!(
+                            "{name}: not in consecutive sectors ({parts} parts); applications that need \
+                             consecutive sectors cannot use it"
+                        )));
+                    }
                     let last = chain.last().map(|&s| self.msb.fat[s as usize]).unwrap_or(d.chain);
                     // The kernel reads by size, so a wrong terminator value does not affect reading.
                     if last != FAT_END {
@@ -783,17 +800,24 @@ impl<F: Flash> Batch<'_, F> {
         // only as a last resort, so that an interrupted batch does not damage the original files.
         let committed = &self.pffs.msb.fat;
         let free_now = |s: u16| self.work.fat[s as usize] == FAT_FREE;
-        let mut sectors: Vec<u16> = (1..max_fat as u16)
-            .filter(|&s| free_now(s) && committed[s as usize] == FAT_FREE)
-            .take(needed)
-            .collect();
+        // A file in consecutive sectors is preferred: some applications read a file through a pointer to its
+        // first sector. Among the safe sectors, the shortest free run that fits is taken, so that long runs stay
+        // for long files; only when no run fits are the sectors spread.
+        let safe = |s: u16| free_now(s) && committed[s as usize] == FAT_FREE;
+        let usable = |s: u16| free_now(s) || old_sectors.contains(&s);
+        let mut sectors = consecutive_run(max_fat, needed, safe)
+            .unwrap_or_else(|| (1..max_fat as u16).filter(|&s| safe(s)).take(needed).collect());
         if sectors.len() < needed {
-            let rest: Vec<u16> = (1..max_fat as u16)
-                .filter(|&s| free_now(s) && committed[s as usize] != FAT_FREE)
-                .chain(old_sectors.iter().copied())
-                .take(needed - sectors.len())
-                .collect();
-            sectors.extend(rest);
+            sectors = consecutive_run(max_fat, needed, usable).unwrap_or_else(|| {
+                let mut v = sectors;
+                v.extend(
+                    (1..max_fat as u16)
+                        .filter(|&s| free_now(s) && committed[s as usize] != FAT_FREE)
+                        .chain(old_sectors.iter().copied())
+                        .take(needed - v.len()),
+                );
+                v
+            });
         }
         if sectors.len() < needed {
             return Err(Error::NoSpace {
@@ -851,12 +875,133 @@ impl<F: Flash> Batch<'_, F> {
     }
 }
 
+/// Number of runs of consecutive sectors in a chain (1 for a file in consecutive sectors, 0 for an empty file).
+fn fragments(chain: &[u16]) -> usize {
+    if chain.is_empty() {
+        return 0;
+    }
+    1 + chain.windows(2).filter(|w| w[1] != w[0] + 1).count()
+}
+
+/// The shortest run of `needed` or more consecutive sectors for which `free` holds (the lowest such run
+/// among equals), cut to `needed` sectors. `None` if there is no such run, or if nothing is needed.
+fn consecutive_run(max_fat: usize, needed: usize, free: impl Fn(u16) -> bool) -> Option<Vec<u16>> {
+    if needed == 0 {
+        return None;
+    }
+    let mut best: Option<(usize, usize)> = None; // (start, length)
+    let mut start = None;
+    for s in 1..=max_fat {
+        let is_free = s < max_fat && free(s as u16);
+        match (is_free, start) {
+            (true, None) => start = Some(s),
+            (false, Some(b)) => {
+                let len = s - b;
+                if len >= needed && best.is_none_or(|(_, l)| len < l) {
+                    best = Some((b, len));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    best.map(|(b, _)| (b..b + needed).map(|s| s as u16).collect())
+}
+
+/// What [`defragment`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Defragmented {
+    /// Files that were moved.
+    pub files_moved: usize,
+    /// Files that were not in consecutive sectors before.
+    pub files_fragmented: usize,
+    /// Free sectors, now all after the files.
+    pub free_sectors: usize,
+}
+
+/// Defragment the PFFS of a PFI image: every file is put in consecutive sectors and the files are packed
+/// from the start of the PFFS, in the order of their first sectors, so that the free sectors form one run
+/// at the end. Files that are already in place are not touched.
+///
+/// This works only on a PFI image, never on a real device: it may rewrite most of the PFFS, which wears
+/// the flash, and an interruption would leave the PFFS damaged. To make the files on a device consecutive,
+/// defragment an image of it and write the image back (`write-pfi --pffs` writes only the sectors that differ).
+///
+/// The PFFS must have no errors (see [`Pffs::check`]); otherwise nothing is changed.
+pub fn defragment(pfi: &mut crate::PfiImage) -> Result<Defragmented> {
+    let mut pffs = Pffs::open(pfi)?;
+    if let Some(p) = pffs.check().into_iter().find(Problem::is_error) {
+        return Err(Error::BadPffs(p.message));
+    }
+    let max_fat = pffs.max_fat;
+    let msb = pffs.msb.clone();
+    // (directory slot, chain) of every file with data, in the order of the first sector
+    let mut files: Vec<(usize, Vec<u16>)> = msb
+        .dir
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.is_used() && d.size > 0)
+        .map(|(i, d)| Ok((i, msb.chain_of(d, sector_count(d.size as usize), max_fat)?)))
+        .collect::<Result<_>>()?;
+    files.sort_by_key(|(_, chain)| chain[0]);
+
+    let mut report = Defragmented {
+        files_fragmented: files.iter().filter(|(_, c)| fragments(c) > 1).count(),
+        ..Defragmented::default()
+    };
+    // Read everything first: a file may move onto sectors of another file.
+    let data: Vec<Vec<u8>> = files
+        .iter()
+        .map(|(i, _)| pffs.read_entry(&msb, &msb.dir[*i], usize::MAX))
+        .collect::<Result<_>>()?;
+
+    let mut work = msb.clone();
+    for f in work.fat[1..max_fat].iter_mut() {
+        if *f != FAT_SYSTEM && *f != FAT_INVALID {
+            *f = FAT_FREE;
+        }
+    }
+    let mut next = 1u16;
+    for ((slot, old), data) in files.iter().zip(&data) {
+        let mut chain = Vec::with_capacity(old.len());
+        while chain.len() < old.len() {
+            if next as usize >= max_fat {
+                // cannot happen: the files fitted before
+                return Err(Error::NoSpace {
+                    needed: old.len(),
+                    free: chain.len(),
+                });
+            }
+            if work.fat[next as usize] == FAT_FREE {
+                chain.push(next);
+            }
+            next += 1;
+        }
+        for (i, &s) in chain.iter().enumerate() {
+            work.fat[s as usize] = chain.get(i + 1).copied().unwrap_or(FAT_END);
+        }
+        work.dir[*slot].chain = chain[0];
+        if chain != *old {
+            report.files_moved += 1;
+            for (chunk, &s) in data.chunks(SECTOR_SIZE).zip(&chain) {
+                pffs.write_sector(s, chunk)?;
+            }
+        }
+    }
+    pffs.batch(|b| {
+        b.work = work;
+        Ok(())
+    })?;
+    report.free_sectors = pffs.free_sectors();
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{FLASH_TOP, FlashSize, PfiImage};
 
-    fn blank_pffs() -> Pffs<PfiImage> {
+    pub(super) fn blank_pffs() -> Pffs<PfiImage> {
         let mut all = vec![0u8; 64];
         all[8..28].copy_from_slice(b"Piece Kernel Program");
         let pfi = PfiImage::from_all_bin(&all, FlashSize::K512).unwrap();
@@ -1058,6 +1203,7 @@ mod tests {
 mod wear_tests {
     use super::*;
     use crate::{FLASH_TOP, FlashSize, PfiImage, SystemInfo};
+    use tests::blank_pffs;
 
     /// A Flash that records erase/program calls and can be made to fail after a given number of programs.
     struct Counting {
@@ -1218,5 +1364,131 @@ mod wear_tests {
         let new = p.chain_of(&d, 2).unwrap();
         assert!(new.iter().all(|s| !old.contains(s)));
         let _ = FLASH_TOP;
+    }
+
+    fn chain(p: &Pffs<impl Flash>, name: &str) -> Vec<u16> {
+        let d = p.msb.dir[p.msb.find_index(name).unwrap()];
+        p.chain_of(&d, sector_count(d.size as usize)).unwrap()
+    }
+
+    /// a.bin, b.bin, c.bin, d.bin of 2, 1, 3, 1 sectors at 1-2, 3, 4-6, 7; then b.bin and d.bin are deleted.
+    fn with_holes() -> Pffs<PfiImage> {
+        let mut p = blank_pffs();
+        for (n, len) in [("a.bin", 2), ("b.bin", 1), ("c.bin", 3), ("d.bin", 1)] {
+            p.write_file(n, &sectors(len, len as u8)).unwrap();
+        }
+        p.batch(|b| {
+            b.delete_file("b.bin")?;
+            b.delete_file("d.bin")
+        })
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn writes_go_to_the_shortest_free_run_that_fits() {
+        let mut p = with_holes();
+        // free: 3 (1 sector) and 7.. (the rest)
+        p.write_file("one.bin", &sectors(1, 9)).unwrap();
+        assert_eq!(chain(&p, "one.bin"), [3]);
+        p.write_file("two.bin", &sectors(2, 9)).unwrap();
+        assert_eq!(chain(&p, "two.bin"), [7, 8]);
+        assert!(p.check().is_empty());
+    }
+
+    #[test]
+    fn writes_are_spread_only_when_no_run_fits() {
+        // fill every sector with a file of its own, then free every other sector of the first 10
+        let mut p = blank_pffs();
+        p.batch(|b| {
+            for i in 0..87 {
+                b.write_file(&format!("f{i}"), &sectors(1, 1))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        p.batch(|b| {
+            for i in (0..10).step_by(2) {
+                b.delete_file(&format!("f{i}"))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        p.write_file("spread.bin", &sectors(3, 3)).unwrap();
+        assert_eq!(chain(&p, "spread.bin"), [1, 3, 5]);
+        let notices: Vec<_> = p
+            .check()
+            .into_iter()
+            .filter(|q| q.severity == Severity::Notice)
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0]
+                .message
+                .starts_with("spread.bin: not in consecutive sectors (3 parts)")
+        );
+    }
+
+    #[test]
+    fn defragment_packs_files_and_keeps_contents() {
+        let mut p = with_holes();
+        p.write_file("frag.bin", &sectors(3, 5)).unwrap(); // the shortest run that fits: 7-9
+        p.batch(|b| b.delete_file("frag.bin")).unwrap();
+        // make a fragmented file by hand: 3, 7, 8
+        p.batch(|b| {
+            b.work.fat[3] = 7;
+            b.work.fat[7] = 8;
+            b.work.fat[8] = FAT_END;
+            b.work.dir[1] = DirEntry {
+                name: entry_name("frag.bin"),
+                attr: 0,
+                resv: 0,
+                chain: 3,
+                size: (3 * SECTOR_SIZE) as u32,
+            };
+            Ok(())
+        })
+        .unwrap();
+        let before: Vec<(String, Vec<u8>)> = p
+            .files()
+            .iter()
+            .map(|f| (f.name.clone(), p.read_file(&f.name).unwrap()))
+            .collect();
+        assert!(p.check().iter().any(|q| q.severity == Severity::Notice));
+
+        let mut pfi = p.into_inner();
+        let r = defragment(&mut pfi).unwrap();
+        assert_eq!(r.files_fragmented, 1);
+        // a.bin stays at 1-2; frag.bin (first at 3) goes to 3-5, c.bin to 6-8
+        assert_eq!(r.files_moved, 2);
+        assert_eq!(r.free_sectors, 87 - 8);
+
+        let mut p = Pffs::open(pfi).unwrap();
+        assert!(p.check().is_empty());
+        assert_eq!(chain(&p, "a.bin"), [1, 2]);
+        assert_eq!(chain(&p, "frag.bin"), [3, 4, 5]);
+        assert_eq!(chain(&p, "c.bin"), [6, 7, 8]);
+        for (name, data) in before {
+            assert_eq!(p.read_file(&name).unwrap(), data, "{name}");
+        }
+        // nothing to do the second time
+        let mut pfi = p.into_inner();
+        let image = pfi.to_bytes();
+        let r = defragment(&mut pfi).unwrap();
+        assert_eq!((r.files_moved, r.files_fragmented), (0, 0));
+        assert_eq!(pfi.to_bytes(), image);
+    }
+
+    #[test]
+    fn defragment_refuses_a_broken_pffs() {
+        let mut p = blank_pffs();
+        p.write_file("a.bin", &sectors(2, 1)).unwrap();
+        p.batch(|b| {
+            b.work.fat[1] = 1; // a loop
+            Ok(())
+        })
+        .unwrap();
+        let mut pfi = p.into_inner();
+        assert!(matches!(defragment(&mut pfi), Err(Error::BadPffs(_))));
     }
 }

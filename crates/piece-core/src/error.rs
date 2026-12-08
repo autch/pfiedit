@@ -52,6 +52,9 @@ pub enum Error {
     #[error("the files do not fit ({0})")]
     WontFit(crate::pffs::Space),
 
+    #[error("the PFFS has errors ({0}); run a check")]
+    BadPffs(String),
+
     #[error("broken FAT chain ({name}: {detail})")]
     BrokenChain { name: String, detail: String },
 

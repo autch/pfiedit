@@ -76,6 +76,9 @@ enum Command {
     Mv { old: String, new: String },
     /// Check the consistency of the PFFS
     Check,
+    /// Put every file of a PFI image in consecutive sectors and pack the files (images only; for a P/ECE,
+    /// defragment an image saved with `rip` and write it back with `write-pfi --pffs-only`)
+    Defrag,
     /// Format the PFFS (ALL FILES ARE LOST)
     Format {
         /// Required to confirm
@@ -226,6 +229,11 @@ fn run(cli: Cli) -> Result<()> {
             }
             return write_pfi(cli.device.as_deref(), &pfi, parts, force, ku.as_deref(), yes);
         }
+        Command::Defrag if cli.image.is_none() => bail!(
+            "defrag works only on a PFI image (--image), to spare the flash of the P/ECE. Save the flash \
+             with `pfiedit rip IMAGE`, run `pfiedit --image IMAGE defrag` and write the image back with \
+             `pfiedit write-pfi --pffs-only IMAGE`: only the sectors that differ are written"
+        ),
         Command::Run { program, no_run } => {
             return run_program(cli.image.as_deref(), cli.device.as_deref(), &program, no_run);
         }
@@ -267,8 +275,30 @@ fn run(cli: Cli) -> Result<()> {
             for p in &problems {
                 println!("{p}");
             }
+            if problems
+                .iter()
+                .any(|p| p.severity == piece_core::Severity::Notice)
+            {
+                println!(
+                    "`pfiedit --image IMAGE defrag` puts the files of a PFI image in consecutive sectors"
+                );
+            }
             if problems.iter().any(|p| p.is_error()) {
                 bail!("errors found");
+            }
+        }
+        Command::Defrag => {
+            let Target::Image { pfi, .. } = &mut target else {
+                unreachable!("refused above");
+            };
+            let r = piece_core::defragment(pfi)?;
+            if r.files_moved == 0 {
+                println!("already defragmented ({} sectors free)", r.free_sectors);
+            } else {
+                println!(
+                    "{} files moved, {} of them were not in consecutive sectors; {} sectors free after the files",
+                    r.files_moved, r.files_fragmented, r.free_sectors
+                );
             }
         }
         Command::Format { yes } => {
