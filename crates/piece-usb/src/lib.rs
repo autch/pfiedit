@@ -13,6 +13,7 @@
 //! Each command is a 1-byte command number followed by little-endian arguments, sent to
 //! endpoint 0x02; commands with a response return it on endpoint 0x82.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use nusb::MaybeFuture;
@@ -982,7 +983,8 @@ impl Flash for Piece {
             return Err(piece_core::Error::SectorOverflow(offset + data.len()));
         }
         self.require(need::PFFS)?;
-        self.write_mem(FLASH_STAGING, data)?;
+        let (addr, data) = halfword_span(addr, data);
+        self.write_mem(FLASH_STAGING, &data)?;
         Ok(self.flash_write(addr, FLASH_STAGING, data.len() as u32)?)
     }
 
@@ -1004,6 +1006,26 @@ impl Flash for Piece {
     }
 }
 
+/// Widen `data` at `addr` to whole 16-bit halfwords for pceFlashWrite, padding with 0xff (the erased state).
+///
+/// The kernel's pceFlashWrite programs halfwords: it rounds the length up (`len++; len >>= 1;`) and writes
+/// through a halfword pointer. An odd length therefore programs one byte past the end of the staged data,
+/// whatever stale byte happens to sit in the SRAM work area, and an odd address is not halfword aligned.
+/// Programming 0xff leaves a flash byte unchanged, so the padding is harmless. Sectors are even-sized and
+/// even-aligned, so the widened span never leaves the sector of the original one.
+fn halfword_span(addr: u32, data: &[u8]) -> (u32, Cow<'_, [u8]>) {
+    let head = (addr & 1) as usize;
+    let tail = (head + data.len()) & 1;
+    if head == 0 && tail == 0 {
+        return (addr, Cow::Borrowed(data));
+    }
+    let mut buf = Vec::with_capacity(head + data.len() + tail);
+    buf.resize(head, 0xff);
+    buf.extend_from_slice(data);
+    buf.resize(head + data.len() + tail, 0xff);
+    (addr - head as u32, Cow::Owned(buf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,6 +1034,28 @@ mod tests {
         let mut all = vec![0u8; 64];
         all[8..28].copy_from_slice(b"Piece Kernel Program");
         PfiImage::from_all_bin(&all, size).unwrap()
+    }
+
+    #[test]
+    fn halfword_span_pads_to_whole_halfwords() {
+        let even = [1u8, 2, 3, 4];
+        let (addr, data) = halfword_span(0xc2_8000, &even);
+        assert_eq!(addr, 0xc2_8000);
+        assert!(matches!(data, Cow::Borrowed(_)));
+        assert_eq!(&*data, &even);
+        // odd length: the byte the kernel programs past the end is the erased state
+        let (addr, data) = halfword_span(0xc2_8000, &[1, 2, 3]);
+        assert_eq!((addr, &*data), (0xc2_8000, &[1, 2, 3, 0xff][..]));
+        // the last byte of a sector (4095 bytes from the start)
+        let sector = vec![0u8; SECTOR_SIZE - 1];
+        let (addr, data) = halfword_span(0xc2_8000, &sector);
+        assert_eq!((addr, data.len()), (0xc2_8000, SECTOR_SIZE));
+        assert_eq!(data[SECTOR_SIZE - 1], 0xff);
+        // odd address: aligned down, padded in front (and behind when needed)
+        let (addr, data) = halfword_span(0xc2_8fff, &[7]);
+        assert_eq!((addr, &*data), (0xc2_8ffe, &[0xff, 7][..]));
+        let (addr, data) = halfword_span(0xc2_8001, &[7, 8]);
+        assert_eq!((addr, &*data), (0xc2_8000, &[0xff, 7, 8, 0xff][..]));
     }
 
     #[test]

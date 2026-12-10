@@ -120,11 +120,19 @@ pub fn rewrite_sector<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8]) 
         return Err(Error::SectorOverflow(data.len()));
     }
     flash.erase_sector(addr)?;
-    let end = data.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
-    if end > 0 {
-        flash.program(addr, &data[..end])?;
-    }
+    program_sector(flash, addr, data)?;
     Ok(SectorUpdate::ErasedAndProgrammed)
+}
+
+/// Program the whole sector at `addr`: `data` followed by 0xff up to the end of the sector.
+///
+/// Always programming one whole sector keeps the length even, as the kernel's pceFlashWrite needs (it
+/// programs halfwords and rounds an odd length up past the end of the data). Programming 0xff leaves a
+/// byte unchanged, so the padding is harmless even where the rest of the sector was not erased.
+fn program_sector<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8]) -> Result<()> {
+    let mut buf = vec![0xff; SECTOR_SIZE];
+    buf[..data.len()].copy_from_slice(data);
+    flash.program(addr, &buf)
 }
 
 fn update<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8], exact: bool) -> Result<SectorUpdate> {
@@ -145,11 +153,7 @@ fn update<F: Flash + ?Sized>(flash: &mut F, addr: u32, data: &[u8], exact: bool)
     if !blank {
         flash.erase_sector(addr)?;
     }
-    // Trailing 0xff bytes can stay in the erased state, so they are not programmed.
-    let end = data.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
-    if end > 0 {
-        flash.program(addr, &data[..end])?;
-    }
+    program_sector(flash, addr, data)?;
     Ok(if blank {
         SectorUpdate::Programmed
     } else {

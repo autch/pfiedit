@@ -313,6 +313,60 @@ mod tests {
         assert_eq!(back.data(), pfi.data());
     }
 
+    /// Flash that programs like the kernel's pceFlashWrite: the data goes to one SRAM staging area that
+    /// keeps what earlier writes left there, and the length is rounded up to whole halfwords.
+    struct KernelLikeFlash {
+        inner: PfiImage,
+        staging: Vec<u8>,
+        lengths: Vec<usize>,
+    }
+
+    impl Flash for KernelLikeFlash {
+        fn sysinfo(&self) -> &SystemInfo {
+            self.inner.sysinfo()
+        }
+        fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<()> {
+            self.inner.read(addr, buf)
+        }
+        fn erase_sector(&mut self, addr: u32) -> Result<()> {
+            self.inner.erase_sector(addr)
+        }
+        fn program(&mut self, addr: u32, data: &[u8]) -> Result<()> {
+            self.lengths.push(data.len());
+            self.staging[..data.len()].copy_from_slice(data);
+            let len = (data.len() + 1) & !1;
+            self.inner.program(addr, &self.staging[..len])
+        }
+    }
+
+    #[test]
+    fn sectors_are_programmed_whole_so_no_stale_byte_is_written() {
+        use crate::flash::{rewrite_sector, update_sector, update_sector_data};
+        let mut flash = KernelLikeFlash {
+            inner: PfiImage::from_all_bin(&fake_all_bin(), FlashSize::K512).unwrap(),
+            staging: vec![0; SECTOR_SIZE + 1],
+            lengths: Vec::new(),
+        };
+        let addr = FLASH_TOP + 0x30000;
+        // A sector whose last byte is 0xff after a sector whose last byte is not, as in a .pex that once
+        // got a stale byte at the end of a sector.
+        let first = vec![0xe1u8; SECTOR_SIZE];
+        let mut second = vec![0x6cu8; SECTOR_SIZE];
+        second[SECTOR_SIZE - 1] = 0xff;
+        update_sector(&mut flash, addr, &first).unwrap();
+        update_sector(&mut flash, addr + SECTOR_SIZE as u32, &second).unwrap();
+        let mut buf = vec![0u8; SECTOR_SIZE];
+        flash.read(addr + SECTOR_SIZE as u32, &mut buf).unwrap();
+        assert_eq!(buf, second);
+        // short data with an odd length, with and without trailing 0xff
+        let third = addr + 2 * SECTOR_SIZE as u32;
+        update_sector_data(&mut flash, third, &[1, 2, 3]).unwrap();
+        rewrite_sector(&mut flash, third, &[4, 5, 0xff]).unwrap();
+        flash.read(third, &mut buf[..4]).unwrap();
+        assert_eq!(buf[..4], [4, 5, 0xff, 0xff]);
+        assert!(flash.lengths.iter().all(|&n| n == SECTOR_SIZE), "{:?}", flash.lengths);
+    }
+
     #[test]
     fn update_sector_pads_with_ff_and_skips_erase() {
         use crate::flash::{SectorUpdate, update_sector};
