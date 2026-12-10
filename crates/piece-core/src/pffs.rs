@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use crate::flash::{WearStats, update_sector, update_sector_data};
+use crate::flash::{WearStats, rewrite_sector, update_sector, update_sector_data};
 use crate::{Error, Flash, Result, SECTOR_SIZE, sector_count};
 
 pub const MAX_DIR: usize = 96;
@@ -616,10 +616,16 @@ impl<F: Flash> Pffs<F> {
         Ok(out)
     }
 
-    fn write_sector(&mut self, sector: u16, data: &[u8]) -> Result<()> {
+    /// Write a sector of a file. With `force`, the sector is erased and programmed even if it already
+    /// holds `data`.
+    fn write_sector(&mut self, sector: u16, data: &[u8], force: bool) -> Result<()> {
         let addr = self.sector_addr(sector)?;
         // Nothing beyond the file size is ever read, so the rest of the last sector does not matter.
-        let u = update_sector_data(&mut self.flash, addr, data)?;
+        let u = if force {
+            rewrite_sector(&mut self.flash, addr, data)?
+        } else {
+            update_sector_data(&mut self.flash, addr, data)?
+        };
         self.stats.record(u);
         Ok(())
     }
@@ -739,6 +745,17 @@ impl<F: Flash> Batch<'_, F> {
     /// Write a file, replacing an existing file with the same name. Nothing is done if the contents are the
     /// same: then `false` is returned.
     pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<bool> {
+        self.write_file_with(name, data, false)
+    }
+
+    /// Like [`Batch::write_file`], but every sector of the file is erased and programmed again even where it
+    /// already holds the same contents, e.g. to repair a file that was programmed wrongly. This wears the
+    /// flash: use it only when asked to.
+    pub fn rewrite_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        self.write_file_with(name, data, true).map(drop)
+    }
+
+    fn write_file_with(&mut self, name: &str, data: &[u8], force: bool) -> Result<bool> {
         check_name(name)?;
         let max_fat = self.pffs.max_fat;
         let needed = sector_count(data.len());
@@ -751,7 +768,8 @@ impl<F: Flash> Batch<'_, F> {
         if let Some(idx) = existing {
             let d = self.work.dir[idx];
             // Do not rewrite anything if the contents are the same.
-            if d.size == size
+            if !force
+                && d.size == size
                 && self
                     .pffs
                     .read_entry(&self.work.clone(), &d, usize::MAX)
@@ -768,7 +786,7 @@ impl<F: Flash> Batch<'_, F> {
                 && let Ok(chain) = self.work.chain_of(&d, needed, max_fat)
             {
                 for (chunk, &s) in data.chunks(SECTOR_SIZE).zip(&chain) {
-                    self.pffs.write_sector(s, chunk)?;
+                    self.pffs.write_sector(s, chunk, force)?;
                 }
                 // Free any excess sectors of an over-long chain and fix the terminator.
                 for s in self.work.chain_lenient(&d, max_fat) {
@@ -829,7 +847,7 @@ impl<F: Flash> Batch<'_, F> {
         }
 
         for (chunk, &s) in data.chunks(SECTOR_SIZE).zip(&sectors) {
-            self.pffs.write_sector(s, chunk)?;
+            self.pffs.write_sector(s, chunk, force)?;
         }
 
         for &s in &old_sectors {
@@ -986,7 +1004,7 @@ pub fn defragment(pfi: &mut crate::PfiImage) -> Result<Defragmented> {
         if chain != *old {
             report.files_moved += 1;
             for (chunk, &s) in data.chunks(SECTOR_SIZE).zip(&chain) {
-                pffs.write_sector(s, chunk)?;
+                pffs.write_sector(s, chunk, false)?;
             }
         }
     }
@@ -1292,6 +1310,25 @@ mod wear_tests {
         c.reset();
         let p = Pffs::format(c).unwrap();
         assert!(p.flash().erases.is_empty() && p.flash().programs.is_empty());
+    }
+
+    #[test]
+    fn rewrite_file_erases_every_sector_even_when_the_same() {
+        let mut p = Pffs::open(Counting::new()).unwrap();
+        p.write_file("a.bin", &sectors(3, 7)).unwrap();
+        let chain = p.find("a.bin").unwrap().chain;
+        p.flash_mut().reset();
+        p.batch(|b| b.rewrite_file("a.bin", &sectors(3, 7))).unwrap();
+        // every sector of the file, in place; the master block is the same and not written
+        assert_eq!(p.flash().erases.len(), 3);
+        assert_eq!(p.flash().msb_erases(), 0);
+        assert_eq!(p.find("a.bin").unwrap().chain, chain);
+        assert_eq!(p.read_file("a.bin").unwrap(), sectors(3, 7));
+        // a new file is written the same way
+        p.flash_mut().reset();
+        p.batch(|b| b.rewrite_file("b.bin", &sectors(2, 1))).unwrap();
+        assert_eq!(p.flash().erases.len() - p.flash().msb_erases(), 2);
+        assert_eq!(p.read_file("b.bin").unwrap(), sectors(2, 1));
     }
 
     #[test]

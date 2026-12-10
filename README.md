@@ -80,6 +80,7 @@ pfiedit -i piece.pfi ls                 # list a PFI image (with .pex titles)
 pfiedit -i piece.pfi put game.pex       # write (replaces a file with the same name)
 pfiedit -i piece.pfi put game.pfs       # write the files listed in a file set
 pfiedit -i piece.pfi put @files.txt     # the same with a list file of any name
+pfiedit put game.pex --force            # rewrite every sector of the file, even if it is the same
 pfiedit -i piece.pfi get game.sav -o .  # copy to the PC
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # consistency check

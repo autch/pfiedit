@@ -73,6 +73,11 @@ enum Command {
         /// Fix names not allowed on the PFFS (lowercase them, replace invalid characters with '_')
         #[arg(long)]
         fix_names: bool,
+        /// Write even files that are already the same: every sector of these files is erased and written
+        /// again, e.g. to repair a file that was written wrongly (this wears the flash; normally a file
+        /// with the same contents is skipped and only the sectors that differ are written)
+        #[arg(long)]
+        force: bool,
     },
     /// Copy files to the PC
     Get {
@@ -263,7 +268,8 @@ fn run(cli: Cli) -> Result<()> {
             files,
             name,
             fix_names,
-        } => put(&mut target, &files, name, fix_names)?,
+            force,
+        } => put(&mut target, &files, name, fix_names, force)?,
         Command::Get { names, output } => get(&mut target, &names, &output)?,
         Command::Rm { names } => {
             let mut pffs = target.pffs()?;
@@ -421,7 +427,13 @@ fn usage<F: Flash>(p: &Pffs<F>) -> String {
     )
 }
 
-fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: bool) -> Result<()> {
+fn put(
+    target: &mut Target,
+    files: &[PathBuf],
+    name: Option<String>,
+    fix_names: bool,
+    force: bool,
+) -> Result<()> {
     if name.is_some() && files.len() != 1 {
         bail!("--as can only be used with a single file");
     }
@@ -462,7 +474,13 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
     let written = pffs.batch(|b| {
         let mut written = 0;
         for (path, pffs_name, data) in &jobs {
-            if b.write_file(pffs_name, data)? {
+            let wrote = if force {
+                b.rewrite_file(pffs_name, data)?;
+                true
+            } else {
+                b.write_file(pffs_name, data)?
+            };
+            if wrote {
                 println!("wrote: {} -> {pffs_name} ({} bytes)", path.display(), data.len());
                 written += 1;
             } else {

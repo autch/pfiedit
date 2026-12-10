@@ -80,6 +80,7 @@ pfiedit -i piece.pfi ls                 # PFI の中身を一覧（.pex はタ�
 pfiedit -i piece.pfi put game.pex       # 書き込み（同名のファイルは置き換え）
 pfiedit -i piece.pfi put game.pfs       # ファイルセットに挙がったファイルを書き込み
 pfiedit -i piece.pfi put @files.txt     # 任意の名前のリストファイルでも同じ
+pfiedit put game.pex --force            # 同じ内容でもファイルのすべてのセクタを書き直す
 pfiedit -i piece.pfi get game.sav -o .  # PC へ取り出し
 pfiedit -i piece.pfi rm game.sav
 pfiedit -i piece.pfi check              # 整合性の検査
