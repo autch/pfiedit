@@ -459,14 +459,24 @@ fn put(target: &mut Target, files: &[PathBuf], name: Option<String>, fix_names: 
     // Write everything in one batch so that the master block is rewritten only once.
     let mut pffs = target.pffs()?;
     pffs.check_fit(jobs.iter().map(|(_, n, d)| (n.as_str(), d.len())))?;
-    pffs.batch(|b| {
+    let written = pffs.batch(|b| {
+        let mut written = 0;
         for (path, pffs_name, data) in &jobs {
-            b.write_file(pffs_name, data)?;
-            println!("wrote: {} -> {pffs_name} ({} bytes)", path.display(), data.len());
+            if b.write_file(pffs_name, data)? {
+                println!("wrote: {} -> {pffs_name} ({} bytes)", path.display(), data.len());
+                written += 1;
+            } else {
+                println!(
+                    "unchanged: {} -> {pffs_name} (same contents, nothing written)",
+                    path.display()
+                );
+            }
         }
-        Ok(())
+        Ok(written)
     })?;
-    print_wear(&pffs);
+    if written > 0 {
+        print_wear(&pffs);
+    }
     Ok(())
 }
 

@@ -650,8 +650,9 @@ impl<F: Flash> Pffs<F> {
         Ok(v)
     }
 
-    /// Write a file, replacing an existing file with the same name.
-    pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
+    /// Write a file, replacing an existing file with the same name. Returns `false` if the file already
+    /// had the same contents and nothing was written.
+    pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<bool> {
         self.batch(|b| b.write_file(name, data))
     }
 
@@ -735,8 +736,9 @@ impl<F: Flash> Batch<'_, F> {
         self.work.free_sectors(self.pffs.max_fat)
     }
 
-    /// Write a file, replacing an existing file with the same name. Nothing is done if the contents are the same.
-    pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
+    /// Write a file, replacing an existing file with the same name. Nothing is done if the contents are the
+    /// same: then `false` is returned.
+    pub fn write_file(&mut self, name: &str, data: &[u8]) -> Result<bool> {
         check_name(name)?;
         let max_fat = self.pffs.max_fat;
         let needed = sector_count(data.len());
@@ -757,7 +759,7 @@ impl<F: Flash> Batch<'_, F> {
                     .as_deref()
                     == Some(data)
             {
-                return Ok(());
+                return Ok(false);
             }
             // With the same number of sectors, rewrite only the changed sectors in place.
             let old_needed = sector_count(d.size as usize);
@@ -778,7 +780,7 @@ impl<F: Flash> Batch<'_, F> {
                     self.work.fat[last as usize] = FAT_END;
                 }
                 self.work.dir[idx].size = size;
-                return Ok(());
+                return Ok(true);
             }
         }
 
@@ -843,7 +845,7 @@ impl<F: Flash> Batch<'_, F> {
             chain: sectors.first().copied().unwrap_or(FAT_END),
             size,
         };
-        Ok(())
+        Ok(true)
     }
 
     pub fn delete_file(&mut self, name: &str) -> Result<()> {
@@ -1280,9 +1282,9 @@ mod wear_tests {
     #[test]
     fn identical_rewrite_touches_nothing() {
         let mut p = Pffs::open(Counting::new()).unwrap();
-        p.write_file("a.bin", &sectors(3, 7)).unwrap();
+        assert!(p.write_file("a.bin", &sectors(3, 7)).unwrap());
         p.flash_mut().reset();
-        p.write_file("a.bin", &sectors(3, 7)).unwrap();
+        assert!(!p.write_file("a.bin", &sectors(3, 7)).unwrap());
         assert!(p.flash().erases.is_empty());
         assert!(p.flash().programs.is_empty());
         // formatting an already empty PFFS writes nothing either
@@ -1301,7 +1303,7 @@ mod wear_tests {
         p.flash_mut().reset();
 
         data[SECTOR_SIZE * 2 + 10] = 0;
-        p.write_file("a.bin", &data).unwrap();
+        assert!(p.write_file("a.bin", &data).unwrap());
         // only the one changed sector; size and chain are unchanged, so the master block is not written
         assert_eq!(p.flash().erases.len(), 1);
         assert_eq!(p.flash().msb_erases(), 0);

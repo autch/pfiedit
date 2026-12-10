@@ -272,7 +272,7 @@ async fn defragmenting_puts_files_in_consecutive_sectors(cx: &mut TestAppContext
     let mut pffs = Pffs::open(PfiImage::load(&image).unwrap()).unwrap();
     pffs.delete_file("on_pece.dat").unwrap();
     let n = pffs.free_sectors();
-    pffs.batch(|b| (0..n).try_for_each(|i| b.write_file(&format!("f{i}"), &[1])))
+    pffs.batch(|b| (0..n).try_for_each(|i| b.write_file(&format!("f{i}"), &[1]).map(drop)))
         .unwrap();
     pffs.batch(|b| {
         b.delete_file("f0")?;

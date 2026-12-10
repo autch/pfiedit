@@ -364,7 +364,11 @@ mod tests {
         rewrite_sector(&mut flash, third, &[4, 5, 0xff]).unwrap();
         flash.read(third, &mut buf[..4]).unwrap();
         assert_eq!(buf[..4], [4, 5, 0xff, 0xff]);
-        assert!(flash.lengths.iter().all(|&n| n == SECTOR_SIZE), "{:?}", flash.lengths);
+        assert!(
+            flash.lengths.iter().all(|&n| n == SECTOR_SIZE),
+            "{:?}",
+            flash.lengths
+        );
     }
 
     #[test]
