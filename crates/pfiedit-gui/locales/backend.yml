@@ -37,6 +37,12 @@ report.wrote:
 report.wrote_from:
   en: Wrote %{files} from %{from}
   ja: "%{from} から %{files}を書き込みました"
+report.all_unchanged:
+  en: "%{files} already the same, nothing written"
+  ja: "%{files}は内容が同じなので、何も書き込みませんでした"
+report.also_unchanged:
+  en: " (%{files} already the same, skipped)"
+  ja: "（%{files}は内容が同じなので省きました）"
 report.renamed:
   en: " (renamed: %{list})"
   ja: "（名前変更: %{list}）"
@@ -64,6 +70,9 @@ report.deleted:
 report.wrote_as:
   en: Wrote %{host} as %{name}
   ja: "%{host} を %{name} として書き込みました"
+report.wrote_as_unchanged:
+  en: "%{host} is already the same as %{name}, nothing written"
+  ja: "%{host} は %{name} と内容が同じなので、書き込みませんでした"
 report.renamed_file:
   en: Renamed %{old} to %{new}
   ja: "%{old} を %{new} に名前を変えました"

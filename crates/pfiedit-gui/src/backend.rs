@@ -262,7 +262,8 @@ fn wear_suffix(w: &WearStats) -> String {
 
 impl Report {
     pub fn status_line(&self, is_device: bool) -> String {
-        if is_device {
+        // Nothing was written at all (every file was already the same): no sector counts to show.
+        if is_device && self.wear != WearStats::default() {
             format!("{}{}", self.message, wear_suffix(&self.wear))
         } else {
             self.message.clone()
@@ -332,25 +333,35 @@ pub fn write_files(src: &mut Source, pc: &PcFiles) -> Result<Report> {
     if jobs.is_empty() {
         bail!("{}", t!("err.no_files"));
     }
-    let wear = {
+    let (written, wear) = {
         let mut pffs = Pffs::open(src.flash())?;
         // Fail before writing anything if the files need more sectors or directory entries than are free.
         pffs.check_fit(jobs.iter().map(|(n, d)| (n.as_str(), d.len())))?;
-        pffs.batch(|b| {
+        let written = pffs.batch(|b| {
+            let mut written = 0;
             for (name, data) in &jobs {
-                b.write_file(name, data)?;
+                written += usize::from(b.write_file(name, data)?);
             }
-            Ok(())
+            Ok(written)
         })?;
-        pffs.wear_stats()
+        (written, pffs.wear_stats())
     };
     src.save()?;
-    let files = count(jobs.len(), Unit::File);
+    let unchanged = jobs.len() - written;
     let from: Vec<&str> = pc.folders.iter().chain(&pc.sets).map(String::as_str).collect();
-    let mut message: String = if from.is_empty() {
-        t!("report.wrote", files = files).into()
+    let mut message: String = if written == 0 {
+        t!("report.all_unchanged", files = count(unchanged, Unit::File)).into()
     } else {
-        t!("report.wrote_from", files = files, from = from.join(", ")).into()
+        let files = count(written, Unit::File);
+        let mut m: String = if from.is_empty() {
+            t!("report.wrote", files = files).into()
+        } else {
+            t!("report.wrote_from", files = files, from = from.join(", ")).into()
+        };
+        if unchanged > 0 {
+            m.push_str(&t!("report.also_unchanged", files = count(unchanged, Unit::File)));
+        }
+        m
     };
     if !renamed.is_empty() {
         message.push_str(&t!("report.renamed", list = renamed.join(", ")));
@@ -627,16 +638,21 @@ pub fn delete(src: &mut Source, names: &[String]) -> Result<Report> {
 pub fn write_file_as(src: &mut Source, path: &Path, name: &str) -> Result<Report> {
     validate_name(name).with_context(|| t!("err.bad_name", name = name))?;
     let data = std::fs::read(path).with_context(|| t!("err.cannot_read", path = path.display()))?;
-    let wear = {
+    let (written, wear) = {
         let mut pffs = Pffs::open(src.flash())?;
         pffs.check_fit([(name, data.len())])?;
-        pffs.write_file(name, &data)?;
-        pffs.wear_stats()
+        let written = pffs.write_file(name, &data)?;
+        (written, pffs.wear_stats())
     };
     src.save()?;
     let host = path.file_name().unwrap_or_default().to_string_lossy();
+    let key = if written {
+        "report.wrote_as"
+    } else {
+        "report.wrote_as_unchanged"
+    };
     Ok(Report {
-        message: t!("report.wrote_as", host = host, name = name).into(),
+        message: t!(key, host = host, name = name).into(),
         wear,
     })
 }
@@ -983,6 +999,42 @@ pub fn list_dir(dir: &Path) -> Result<Vec<PcEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_report_counts_files_already_the_same() {
+        let root = std::env::temp_dir().join(format!("pfiedit-backend-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, b"aaa").unwrap();
+        std::fs::write(&b, b"bbb").unwrap();
+        let mut all = vec![0u8; 64];
+        all[8..28].copy_from_slice(b"Piece Kernel Program");
+        let pfi = PfiImage::from_all_bin(&all, piece_core::FlashSize::K512).unwrap();
+        let image = root.join("test.pfi");
+        Pffs::format(pfi).unwrap().into_inner().save(&image).unwrap();
+        let mut src = Source::open_image(&image).unwrap();
+        let both = PcFiles {
+            files: vec![a.clone(), b.clone()],
+            sets: Vec::new(),
+            folders: Vec::new(),
+        };
+
+        assert_eq!(write_files(&mut src, &both).unwrap().message, "Wrote 2 files");
+        std::fs::write(&b, b"BBB").unwrap();
+        assert_eq!(
+            write_files(&mut src, &both).unwrap().message,
+            "Wrote 1 file (1 file already the same, skipped)"
+        );
+        let r = write_files(&mut src, &both).unwrap();
+        assert_eq!(r.message, "2 files already the same, nothing written");
+        assert_eq!(r.status_line(true), r.message);
+        assert_eq!(
+            write_file_as(&mut src, &a, "a.txt").unwrap().message,
+            "a.txt is already the same as a.txt, nothing written"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn upscale_nearest() {
